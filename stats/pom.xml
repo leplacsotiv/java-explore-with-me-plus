@@ -15,7 +15,7 @@
 
     <properties>
         <java.version>21</java.version>
-        <spring-boot.version>3.3.2</spring-boot.version>
+        <spring-boot.version>3.3.13</spring-boot.version>
     </properties>
 
 
@@ -30,7 +30,7 @@
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>
-                <version>3.3.2</version>
+                <version>3.3.13</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
