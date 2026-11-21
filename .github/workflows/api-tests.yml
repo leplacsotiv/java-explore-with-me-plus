@@ -3,6 +3,63 @@ name: Explore With Me API Tests
 on:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  build:
-    uses: yandex-praktikum/java-explore-with-me-plus/.github/workflows/api-tests.yml@ci
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Verify Maven reactor
+        run: mvn --no-transfer-progress -P check clean verify
+
+      - name: Start Spring Cloud stack
+        run: docker compose up -d --build --wait --wait-timeout 180
+
+      - name: Verify discovery, configuration, routing and statistics
+        run: python3 scripts/smoke-test.py
+
+      - uses: actions/checkout@v4
+        with:
+          repository: yandex-praktikum/java-explore-with-me-plus
+          ref: 6e8adcf54d78446138132c2c96f5aff242d653b9
+          path: practicum-tests
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run Practicum Postman collections
+        run: |
+          npm install --global newman@6.2.2
+          stats_port="$(curl -fsS -H 'Accept: application/json' localhost:8761/eureka/apps/STATS-SERVER |
+            jq -er '.application.instance[0].port["$"]')"
+          network="$(docker inspect "$(docker compose ps -q stats-server)" |
+            jq -er '.[0].NetworkSettings.Networks | keys[0]')"
+          docker run -d --rm --name ewm-postman-relay \
+            --network "$network" -p 127.0.0.1:9090:9090 alpine:3.22 \
+            sh -ec "apk add --no-cache socat && exec socat TCP-LISTEN:9090,reuseaddr,fork TCP:stats-server:$stats_port"
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 localhost:9090/actuator/health
+          newman run practicum-tests/postman/ewm-main-service.json --delay-request 50
+          newman run practicum-tests/postman/ewm-stat-service.json --delay-request 50
+
+      - name: Print Compose logs
+        if: failure()
+        run: docker compose logs --no-color --tail=200
+
+      - name: Stop test containers
+        if: always()
+        run: |
+          if docker container inspect ewm-postman-relay >/dev/null 2>&1; then
+            docker stop ewm-postman-relay
+          fi
+          docker compose down
