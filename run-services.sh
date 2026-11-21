@@ -22,7 +22,7 @@ fi
 
 print "Собираю сервисы..."
 "${MAVEN}" \
-  -pl stats/stats-server,ewm-main-service,explore-gateway \
+  -pl stats/stats-server,core/main-service,explore-gateway \
   -am clean package -DskipTests
 
 print "Пересобираю и запускаю контейнеры сервисов..."

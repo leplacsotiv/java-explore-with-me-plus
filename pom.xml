@@ -18,7 +18,8 @@
 	<packaging>pom</packaging>
 
 	<modules>
-		<module>ewm-main-service</module>
+		<module>core</module>
+		<module>infra</module>
 		<module>stats</module>
         <module>explore-gateway</module>
     </modules>
