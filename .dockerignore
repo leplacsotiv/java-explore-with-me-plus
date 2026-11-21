@@ -1,0 +1,7 @@
+**
+!docker/healthcheck.sh
+!infra/discovery-server/target/discovery-server-*.jar
+!infra/config-server/target/config-server-*.jar
+!infra/gateway-server/target/gateway-server-*.jar
+!core/main-service/target/main-service-*.jar
+!stats/stats-server/target/stats-server-*.jar

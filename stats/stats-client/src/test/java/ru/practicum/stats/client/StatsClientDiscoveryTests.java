@@ -6,10 +6,12 @@ import org.springframework.cloud.client.discovery.DiscoveryClient;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import ru.practicum.stats.dto.EndpointHit;
 
 import java.net.URI;
+import java.time.LocalDateTime;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -70,8 +72,8 @@ class StatsClientDiscoveryTests {
 
         StatsClient client = new StatsClient(discovery, restTemplate);
         org.assertj.core.api.Assertions.assertThat(client.getStats(
-                java.time.LocalDateTime.of(2026, 11, 21, 0, 0),
-                java.time.LocalDateTime.of(2026, 11, 21, 23, 59, 59),
+                LocalDateTime.of(2026, 11, 21, 0, 0),
+                LocalDateTime.of(2026, 11, 21, 23, 59, 59),
                 List.of(), false)).isEmpty();
         server.verify();
         verify(discovery).getInstances("stats-server");
@@ -84,7 +86,12 @@ class StatsClientDiscoveryTests {
         StatsClient client = new StatsClient(discovery, new RestTemplate());
 
         assertThatThrownBy(() -> client.saveHit("main-service", "/events/1", "127.0.0.1"))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(RestClientException.class)
+                .hasMessageContaining("stats-server");
+        assertThatThrownBy(() -> client.getStats(
+                LocalDateTime.of(2026, 11, 21, 0, 0),
+                LocalDateTime.of(2026, 11, 21, 23, 59), List.of(), false))
+                .isInstanceOf(RestClientException.class)
                 .hasMessageContaining("stats-server");
     }
 }

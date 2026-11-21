@@ -24,7 +24,7 @@ public class StatsClientAutoConfiguration {
             return new StatsClient(client);
         }
         if (legacyUrl.isBlank()) {
-            throw new IllegalStateException("Не задан stats-server.url для устаревшего шлюза");
+            throw new IllegalStateException("Не задан stats-server.url для клиента без service discovery");
         }
         return new StatsClient(legacyUrl);
     }

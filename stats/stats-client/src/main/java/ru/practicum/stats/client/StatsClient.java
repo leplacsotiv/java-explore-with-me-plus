@@ -6,6 +6,8 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.util.UriComponentsBuilder;
 import ru.practicum.stats.dto.EndpointHit;
@@ -24,7 +26,7 @@ public class StatsClient {
     private final RestTemplate restTemplate;
     private final Supplier<String> serverUrl;
 
-    // Для старого explore-gateway и уже существующих unit-тестов.
+    // Явный URL для клиентов вне service discovery.
     public StatsClient(String serverUrl) {
         this(serverUrl, new RestTemplate());
     }
@@ -35,7 +37,7 @@ public class StatsClient {
 
     // Используется main-service: адрес ищется при каждом HTTP-вызове.
     public StatsClient(DiscoveryClient discoveryClient) {
-        this(discoveryClient, new RestTemplate());
+        this(discoveryClient, discoveryRestTemplate());
     }
 
     public StatsClient(DiscoveryClient discoveryClient, RestTemplate restTemplate) {
@@ -47,10 +49,17 @@ public class StatsClient {
         this.restTemplate = Objects.requireNonNull(restTemplate);
     }
 
+    private static RestTemplate discoveryRestTemplate() {
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(2_000);
+        requestFactory.setReadTimeout(3_000);
+        return new RestTemplate(requestFactory);
+    }
+
     private static String findStatsServer(DiscoveryClient discoveryClient) {
         List<ServiceInstance> instances = discoveryClient.getInstances(STATS_SERVICE);
         if (instances == null || instances.isEmpty()) {
-            throw new IllegalStateException("В Eureka не найден доступный stats-server");
+            throw new RestClientException("В реестре не найден доступный stats-server");
         }
         return instances.get(0).getUri().toString();
     }
@@ -63,7 +72,7 @@ public class StatsClient {
                 .timestamp(LocalDateTime.now().format(FORMATTER))
                 .build();
 
-        restTemplate.postForEntity(serverUrl.get() + "/hit", hit, Void.class);
+        saveHit(hit);
     }
 
     public void saveHit(EndpointHit hit) {
