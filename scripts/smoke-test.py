@@ -1,38 +1,19 @@
 #!/usr/bin/env python3
 """Verify the full ExploreWithMe stack in an already-running Compose project."""
 
-import json
-import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 from uuid import uuid4
 
-
-def request(url, *, method="GET", body=None, expected=200):
-    headers = {"Accept": "application/json"}
-    data = None
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        data = json.dumps(body).encode()
-    with urlopen(Request(url, data=data, headers=headers, method=method), timeout=15) as response:
-        assert response.status == expected, (url, response.status, expected)
-        return json.load(response)
-
-
-def internal_request(url):
-    response = subprocess.check_output(
-        ["docker", "compose", "exec", "-T", "gateway-server", "curl", "-fsS", "--max-time", "10", url],
-        text=True,
-    )
-    return json.loads(response)
+from stack_test_support import request, internal_request, new_user, published_event
 
 
 def verify_stack():
-    gateway = "http://localhost:8080"
-    eureka = "http://localhost:8761/eureka"
+    gateway = "http://127.0.0.1:8080"
+    eureka = "http://127.0.0.1:8761/eureka"
     apps = {}
-    for name in ("config-server", "stats-server", "main-service", "gateway-server"):
+    for name in ("config-server", "stats-server", "event-service", "request-service", "user-service", "gateway-server"):
         instances = request(f"{eureka}/apps/{name.upper()}")["application"]["instance"]
         assert len(instances) == 1, name
         instance = instances[0]
@@ -44,7 +25,7 @@ def verify_stack():
         print(f"Eureka: {name} -> {apps[name]} UP", flush=True)
 
     config = apps["config-server"]
-    for name, port in (("stats-server", 0), ("main-service", 0), ("gateway-server", 8080)):
+    for name, port in (("stats-server", 0), ("event-service", 0), ("request-service", 0), ("user-service", 0), ("gateway-server", 8080)):
         sources = internal_request(f"{config}/{name}/default")["propertySources"]
         assert any(source["name"].endswith(f"/{name}.properties")
                    and int(source["source"]["server.port"]) == port for source in sources), name
@@ -67,6 +48,8 @@ def verify_stack():
             "category": category["id"],
             "eventDate": event_date,
             "location": {"lat": 55.75, "lon": 37.62},
+            "participantLimit": 5,
+            "requestModeration": True,
         },
     )
     assert request(f"{gateway}/admin/events/{event['id']}", method="PATCH",
@@ -81,12 +64,43 @@ def verify_stack():
 
     uri = f"/events/{event['id']}"
     query = urlencode({"start": "2000-01-01", "end": "2099-01-01", "uris": uri, "unique": "false"})
-    stats_url = f"{apps['stats-server']}/stats?{query}"
-    assert internal_request(stats_url) == []
+    stats_url = f"{gateway}/stats?{query}"
+    assert request(stats_url) == []
     details = request(gateway + uri)
     assert details["id"] == event["id"] and details["views"] == 1, details
-    hits = internal_request(stats_url)
+    hits = request(stats_url)
     assert hits == [{"app": "ewm-main-service", "uri": uri, "hits": 1}], hits
+    participant = new_user("Smoke participant")
+    participation = request(f"{gateway}/users/{participant['id']}/requests?eventId={event['id']}",
+                            method="POST", expected=201)
+    assert participation["status"] == "PENDING"
+    confirmed = request(f"{gateway}/users/{user['id']}/events/{event['id']}/requests", method="PATCH",
+                        body={"requestIds": [participation["id"]], "status": "CONFIRMED"})
+    assert confirmed["confirmedRequests"][0]["id"] == participation["id"]
+    assert request(gateway + uri)["confirmedRequests"] == 1
+    compilation = request(f"{gateway}/admin/compilations", method="POST", expected=201,
+                          body={"title": "Smoke compilation " + suffix, "events": [event["id"]], "pinned": True})
+    assert request(f"{gateway}/compilations/{compilation['id']}")["events"][0]["id"] == event["id"]
+    request(f"{gateway}/internal/events/{event['id']}", expected=404)
+    request(f"{gateway}/internal/users/{user['id']}", expected=404)
+
+    # The same event row lock must protect the last seat across concurrent transactions.
+    limited = published_event(user, category, limit=1, moderation=False)
+    contenders = [new_user("Concurrent A"), new_user("Concurrent B")]
+    def compete(contender):
+        return request(f"{gateway}/users/{contender['id']}/requests?eventId={limited['id']}",
+                       method="POST", expected=(201, 409))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(compete, contenders))
+    assert sum(result.get("status") == "CONFIRMED" for result in results) == 1, results
+    assert request(f"{gateway}/events/{limited['id']}")["confirmedRequests"] == 1
+    request(f"{gateway}/admin/users/{user['id']}", method="DELETE", expected=204)
+    request(gateway + uri, expected=404)
+    assert request(f"{gateway}/users/{participant['id']}/requests") == []
+    assert request(f"{gateway}/compilations/{compilation['id']}")["events"] == []
+    print("Distributed cleanup: owner events and their requests deleted; compilation survives without deleted events")
+    print("Feign and PostgreSQL: user validation, moderation, compilation and concurrent last seat verified")
+
     print("Gateway: GET /categories, /categories/{id}, /compilations, /events, /events/{id} -> 200")
     print(f"PostgreSQL statistics: one hit for {uri} with unique=false")
 
