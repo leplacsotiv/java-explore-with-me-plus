@@ -1,83 +1,130 @@
+x-runtime: &runtime
+  restart: "on-failure:3"
+
+x-discovery-env: &discovery-env
+  EUREKA_SERVER_URL: http://discovery-server:8761/eureka/
+  EUREKA_PREFER_IP_ADDRESS: "true"
+
+x-health: &health
+  interval: 3s
+  timeout: 8s
+  retries: 10
+  start_period: 45s
+
 services:
+  discovery-server:
+    <<: *runtime
+    build:
+      dockerfile: docker/Dockerfile
+      args:
+        JAR_FILE: infra/discovery-server/target/discovery-server-*.jar
+    ports:
+      - "127.0.0.1:8761:8761"
+    healthcheck:
+      <<: *health
+      test: [CMD, curl, -fsS, --max-time, "3", http://localhost:8761/eureka/apps]
+
+  config-server:
+    <<: *runtime
+    build:
+      dockerfile: docker/Dockerfile
+      args:
+        JAR_FILE: infra/config-server/target/config-server-*.jar
+    environment:
+      <<: *discovery-env
+      EWM_CONFIG_REPO_PATH: /config-repo
+    volumes:
+      - ./infra/config-repo:/config-repo:ro
+    healthcheck:
+      <<: *health
+      test: [CMD, ewm-healthcheck, config-server]
+    depends_on:
+      discovery-server:
+        condition: service_healthy
+
   stats-db:
     image: postgres:16.1
-    container_name: stats-db
     environment:
       POSTGRES_DB: stats
       POSTGRES_USER: stats
-      POSTGRES_PASSWORD: stats
-    ports:
-      - "5432:5432"
+      POSTGRES_PASSWORD: ${STATS_DB_PASSWORD:-stats}
+    volumes:
+      - stats-db-data:/var/lib/postgresql/data
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U stats -d stats" ]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  stats-server:
-    build:
-      context: stats/stats-server
-      dockerfile: Dockerfile
-    container_name: stats-server
-    ports:
-      - "9090:9090"
-    environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://stats-db:5432/stats
-      SPRING_DATASOURCE_USERNAME: stats
-      SPRING_DATASOURCE_PASSWORD: stats
-    depends_on:
-      stats-db:
-        condition: service_healthy
-
-  ewm-service:
-    build:
-      context: ewm-main-service
-      dockerfile: Dockerfile
-    container_name: ewm-service
-    ports:
-      - "8080:8080"
-    environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://ewm-db:5432/ewm
-      SPRING_DATASOURCE_USERNAME: ewm
-      SPRING_DATASOURCE_PASSWORD: ewm
-      STATS_SERVER_URL: http://stats-server:9090
-    depends_on:
-      ewm-db:
-        condition: service_healthy
-      stats-server:
-        condition: service_started
-
-  explore-gateway:
-    build:
-      context: explore-gateway
-      dockerfile: Dockerfile
-    container_name: explore-gateway
-    ports:
-      - "7070:7070"
-    environment:
-      EWM_MAIN_SERVICE_URL: http://ewm-service:8080
-      STATS_SERVER_URL: http://stats-server:9090
-    depends_on:
-      ewm-service:
-        condition: service_started
-      stats-server:
-        condition: service_started
+      <<: *health
+      test: [CMD, pg_isready, -h, localhost, -U, stats, -d, stats]
 
   ewm-db:
     image: postgres:16.1
     environment:
       POSTGRES_DB: ewm
       POSTGRES_USER: ewm
-      POSTGRES_PASSWORD: ewm
-    ports:
-      - "6542:5432"
+      POSTGRES_PASSWORD: ${EWM_DB_PASSWORD:-ewm}
     volumes:
       - ewm-db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ewm -d ewm"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
+      <<: *health
+      test: [CMD, pg_isready, -h, localhost, -U, ewm, -d, ewm]
+
+  stats-server:
+    <<: *runtime
+    build:
+      dockerfile: docker/Dockerfile
+      args:
+        JAR_FILE: stats/stats-server/target/stats-server-*.jar
+    environment:
+      <<: *discovery-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://stats-db:5432/stats
+      SPRING_DATASOURCE_PASSWORD: ${STATS_DB_PASSWORD:-stats}
+    healthcheck:
+      <<: *health
+      test: [CMD, ewm-healthcheck, stats-server]
+    depends_on:
+      config-server:
+        condition: service_healthy
+      stats-db:
+        condition: service_healthy
+
+  main-service:
+    <<: *runtime
+    build:
+      dockerfile: docker/Dockerfile
+      args:
+        JAR_FILE: core/main-service/target/main-service-*.jar
+    environment:
+      <<: *discovery-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://ewm-db:5432/ewm
+      SPRING_DATASOURCE_PASSWORD: ${EWM_DB_PASSWORD:-ewm}
+    healthcheck:
+      <<: *health
+      test: [CMD, ewm-healthcheck, main-service]
+    depends_on:
+      config-server:
+        condition: service_healthy
+      stats-server:
+        condition: service_healthy
+      ewm-db:
+        condition: service_healthy
+
+  gateway-server:
+    <<: *runtime
+    build:
+      dockerfile: docker/Dockerfile
+      args:
+        JAR_FILE: infra/gateway-server/target/gateway-server-*.jar
+    ports:
+      - "8080:8080"
+    environment: *discovery-env
+    healthcheck:
+      <<: *health
+      test: [CMD, ewm-healthcheck, gateway-server]
+    depends_on:
+      config-server:
+        condition: service_healthy
+      main-service:
+        condition: service_healthy
 
 volumes:
   ewm-db-data:
+  stats-db-data:
+    name: ${STATS_DB_VOLUME:-${COMPOSE_PROJECT_NAME}_stats-db-data}

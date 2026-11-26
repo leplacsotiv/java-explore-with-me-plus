@@ -13,8 +13,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import ru.practicum.gateway.event.EventClient;
 import ru.practicum.gateway.event.EventController;
 import ru.practicum.gateway.event.dto.*;
-import ru.practicum.stats.client.StatsClient;
-import ru.practicum.stats.dto.EndpointHit;
 
 
 import java.time.LocalDateTime;
@@ -36,9 +34,6 @@ class EventControllerTest {
 
     @MockBean
     private EventClient eventClient;
-
-    @MockBean
-    private StatsClient statsClient;
 
     private NewEventDto newEventDto;
     private UpdateEventUserRequest updateRequest;
@@ -100,7 +95,6 @@ class EventControllerTest {
         verify(eventClient, times(1)).getEvents(
                 eq("test"), eq(List.of(1L, 2L)), eq(true), isNull(), isNull(),
                 eq(true), isNull(), eq(0), eq(10));
-        verify(statsClient, times(1)).saveHit(any(EndpointHit.class));
     }
 
     @Test
@@ -110,7 +104,6 @@ class EventControllerTest {
                 .andExpect(status().isBadRequest());
 
         verify(eventClient, never()).getEvents(any(), any(), any(), any(), any(), anyBoolean(), any(), anyInt(), anyInt());
-        verify(statsClient, never()).saveHit(any(EndpointHit.class));
     }
 
     @Test
@@ -120,7 +113,6 @@ class EventControllerTest {
                 .andExpect(status().isBadRequest());
 
         verify(eventClient, never()).getEvents(any(), any(), any(), any(), any(), anyBoolean(), any(), anyInt(), anyInt());
-        verify(statsClient, never()).saveHit(any(EndpointHit.class));
     }
 
     @Test
@@ -131,7 +123,6 @@ class EventControllerTest {
                 .andExpect(status().isOk());
 
         verify(eventClient, times(1)).getEvent(1L);
-        verify(statsClient, times(1)).saveHit(any(EndpointHit.class));
     }
 
     @Test

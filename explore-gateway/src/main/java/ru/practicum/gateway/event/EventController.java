@@ -2,9 +2,8 @@ package ru.practicum.gateway.event;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
-import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,31 +17,15 @@ import ru.practicum.gateway.event.dto.EventRequestStatusUpdateRequest;
 import ru.practicum.gateway.event.dto.NewEventDto;
 import ru.practicum.gateway.event.dto.UpdateEventAdminRequest;
 import ru.practicum.gateway.event.dto.UpdateEventUserRequest;
-import ru.practicum.stats.client.StatsClient;
-import ru.practicum.stats.dto.EndpointHit;
 
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.List;
 
 @RestController
+@RequiredArgsConstructor
 @Slf4j
 @Validated
 public class EventController {
-    private static final DateTimeFormatter HIT_TIMESTAMP_FORMATTER =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-
     private final EventClient eventClient;
-    private final StatsClient statsClient;
-    private final String applicationName;
-
-    public EventController(EventClient eventClient,
-                           StatsClient statsClient,
-                           @Value("${spring.application.name}") String applicationName) {
-        this.eventClient = eventClient;
-        this.statsClient = statsClient;
-        this.applicationName = applicationName;
-    }
 
     // 1. PUBLIC API (Публичный доступ)
     @GetMapping("/events")
@@ -55,33 +38,18 @@ public class EventController {
             @RequestParam(defaultValue = "false") boolean onlyAvailable,
             @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") @Min(0) int from,
-            @RequestParam(defaultValue = "10") @Min(1) int size,
-            HttpServletRequest request) {
+            @RequestParam(defaultValue = "10") @Min(1) int size) {
 
         log.info("Gateway: GET /events | text={}, categories={}, paid={}, rangeStart={}, rangeEnd={}, onlyAvailable={}, sort={}, from={}, size={}",
                 text, categories, paid, rangeStart, rangeEnd, onlyAvailable, sort, from, size);
 
-        saveHit(request);
         return eventClient.getEvents(text, categories, paid, rangeStart, rangeEnd, onlyAvailable, sort, from, size);
     }
 
     @GetMapping("/events/{id}")
-    public ResponseEntity<Object> getEventByIdPublic(@PathVariable Long id,
-                                                     HttpServletRequest request) {
+    public ResponseEntity<Object> getEventByIdPublic(@PathVariable Long id) {
         log.info("Gateway: GET /events/{}", id);
-        saveHit(request);
         return eventClient.getEvent(id);
-    }
-
-    private void saveHit(HttpServletRequest request) {
-        EndpointHit hit = EndpointHit.builder()
-                .app(applicationName)
-                .uri(request.getRequestURI())
-                .ip(request.getRemoteAddr())
-                .timestamp(LocalDateTime.now().format(HIT_TIMESTAMP_FORMATTER))
-                .build();
-
-        statsClient.saveHit(hit);
     }
 
     // 2. PRIVATE API (Для авторизованных пользователей)
