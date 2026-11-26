@@ -9,8 +9,6 @@ import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import ru.practicum.gateway.event.dto.*;
 import ru.practicum.gateway.event.service.PrivateEventService;
-import ru.practicum.gateway.request.dto.EventRequestStatusUpdateResult;
-import ru.practicum.gateway.request.dto.ParticipationRequestDto;
 
 import java.util.List;
 
@@ -52,18 +50,4 @@ public class PrivateEventController {
         return eventService.updateEvent(userId, eventId, updateRequest);
     }
 
-    @GetMapping("/{eventId}/requests")
-    public List<ParticipationRequestDto> getEventParticipants(
-            @PathVariable @Positive Long userId,
-            @PathVariable @Positive Long eventId) {
-        return eventService.getEventParticipants(userId, eventId);
-    }
-
-    @PatchMapping("/{eventId}/requests")
-    public EventRequestStatusUpdateResult changeRequestStatus(
-            @PathVariable @Positive Long userId,
-            @PathVariable @Positive Long eventId,
-            @Valid @RequestBody EventRequestStatusUpdateRequest request) {
-        return eventService.changeRequestStatus(userId, eventId, request);
-    }
 }

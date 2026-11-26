@@ -15,8 +15,6 @@ import ru.practicum.gateway.event.model.EventState;
 import ru.practicum.gateway.event.repository.EventRepository;
 import ru.practicum.gateway.exception.BadRequestException;
 import ru.practicum.gateway.exception.NotFoundException;
-import ru.practicum.gateway.request.model.RequestStatus;
-import ru.practicum.gateway.request.repository.ParticipationRequestRepository;
 import ru.practicum.gateway.util.OffsetPageRequest;
 import ru.practicum.stats.client.StatsClient;
 import ru.practicum.stats.dto.ViewStats;
@@ -44,7 +42,7 @@ public class PublicEventService {
     private static final String PUBLIC_APP = "ewm-main-service";
 
     private final EventRepository eventRepository;
-    private final ParticipationRequestRepository requestRepository;
+    private final RequestCountService requestCountService;
     private final StatsClient statsClient;
 
     public enum EventSort {
@@ -92,7 +90,7 @@ public class PublicEventService {
         boolean paidEmpty = paid == null;
         boolean paidValue = Boolean.TRUE.equals(paid);
 
-        Pageable pageable = eventSort == EventSort.EVENT_DATE
+        Pageable pageable = eventSort == EventSort.EVENT_DATE && !onlyAvailable
                 ? new OffsetPageRequest(from, size, Sort.unsorted())
                 : Pageable.unpaged();
 
@@ -106,11 +104,16 @@ public class PublicEventService {
                 paidEmpty,
                 start,
                 end,
-                onlyAvailable,
-                RequestStatus.CONFIRMED,
                 pageable
         );
 
+        Map<Long, Long> counts = requestCountService.load(events.stream().map(Event::getId).toList(), onlyAvailable);
+        if (onlyAvailable) {
+            events = events.stream()
+                    .filter(event -> event.getParticipantLimit() == 0
+                            || counts.getOrDefault(event.getId(), 0L) < event.getParticipantLimit())
+                    .toList();
+        }
         Map<Long, Long> views = loadViewsSafely(events);
         if (eventSort == EventSort.VIEWS) {
             events = events.stream()
@@ -119,11 +122,13 @@ public class PublicEventService {
                             .reversed()
                             .thenComparing(Event::getId))
                     .toList();
+        }
+        if (eventSort == EventSort.VIEWS || onlyAvailable) {
             events = page(events, from, size);
         }
 
         return events.stream()
-                .map(event -> toShortDto(event, views.getOrDefault(event.getId(), 0L)))
+                .map(event -> toShortDto(event, views.getOrDefault(event.getId(), 0L), counts))
                 .toList();
     }
 
@@ -133,32 +138,29 @@ public class PublicEventService {
                         "Event id=" + eventId + " was not found"));
 
         long views = loadViewsSafely(List.of(event)).getOrDefault(eventId, 0L);
-        return toFullDto(event, views);
+        return toFullDto(event, views, requestCountService.load(List.of(eventId), false));
     }
 
     public List<EventShortDto> toShortDtos(List<Event> events) {
+        Map<Long, Long> counts = requestCountService.load(events.stream().map(Event::getId).distinct().toList(), false);
         Map<Long, Long> views = loadViewsSafely(events);
         return events.stream()
-                .map(event -> toShortDto(event, views.getOrDefault(event.getId(), 0L)))
+                .map(event -> toShortDto(event, views.getOrDefault(event.getId(), 0L), counts))
                 .toList();
     }
 
-    private EventShortDto toShortDto(Event event, long views) {
+    private EventShortDto toShortDto(Event event, long views, Map<Long, Long> counts) {
         EventShortDto dto = EventMapper.toEventShortDto(event);
-        dto.setConfirmedRequests(confirmedRequests(event.getId()));
+        dto.setConfirmedRequests(counts.getOrDefault(event.getId(), 0L));
         dto.setViews(views);
         return dto;
     }
 
-    private EventFullDto toFullDto(Event event, long views) {
+    private EventFullDto toFullDto(Event event, long views, Map<Long, Long> counts) {
         EventFullDto dto = EventMapper.toEventFullDto(event);
-        dto.setConfirmedRequests(confirmedRequests(event.getId()));
+        dto.setConfirmedRequests(counts.getOrDefault(event.getId(), 0L));
         dto.setViews(views);
         return dto;
-    }
-
-    private long confirmedRequests(long eventId) {
-        return requestRepository.countByEventIdAndStatus(eventId, RequestStatus.CONFIRMED);
     }
 
     private Map<Long, Long> loadViewsSafely(List<Event> events) {
@@ -177,6 +179,7 @@ public class PublicEventService {
 
         List<String> uris = events.stream()
                 .map(event -> "/events/" + event.getId())
+                .distinct()
                 .toList();
         List<ViewStats> stats = statsClient.getStats(
                 STATS_BEGIN,
@@ -234,6 +237,6 @@ public class PublicEventService {
         if (from >= values.size()) {
             return List.of();
         }
-        return values.subList(from, Math.min(from + size, values.size()));
+        return values.subList(from, (int) Math.min((long) from + size, values.size()));
     }
 }

@@ -21,7 +21,6 @@
 		<module>core</module>
 		<module>infra</module>
 		<module>stats</module>
-        <module>explore-gateway</module>
     </modules>
 
 	<properties>

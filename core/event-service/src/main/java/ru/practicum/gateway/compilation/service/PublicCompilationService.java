@@ -14,6 +14,11 @@ import ru.practicum.gateway.compilation.repository.CompilationRepository;
 import ru.practicum.gateway.util.OffsetPageRequest;
 
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import ru.practicum.gateway.event.dto.EventShortDto;
+import ru.practicum.gateway.event.model.Event;
 
 @Service
 @RequiredArgsConstructor
@@ -27,23 +32,32 @@ public class PublicCompilationService {
         Page<Compilation> compilations = pinned == null
                 ? compilationRepository.findAll(page)
                 : compilationRepository.findByPinned(pinned, page);
-        return compilations.stream().map(this::toDto).toList();
+        return toDtos(compilations.getContent());
     }
 
     public CompilationDto getCompilation(long compilationId) {
-        return compilationRepository.findById(compilationId)
-                .map(this::toDto)
+        Compilation compilation = compilationRepository.findById(compilationId)
                 .orElseThrow(() -> new NotFoundException("Compilation id=" + compilationId + " was not found"));
+        return toDtos(List.of(compilation)).getFirst();
     }
 
-    private CompilationDto toDto(Compilation compilation) {
-        return new CompilationDto(
-                compilation.getId(),
-                eventService.toShortDtos(compilation.getEvents().stream()
-                        .filter(event -> event.getState() == EventState.PUBLISHED)
-                        .toList()),
-                compilation.getPinned(),
-                compilation.getTitle()
-        );
+    private List<CompilationDto> toDtos(List<Compilation> compilations) {
+        List<Event> events = compilations.stream()
+                .flatMap(compilation -> compilation.getEvents().stream())
+                .filter(event -> event.getState() == EventState.PUBLISHED)
+                .collect(Collectors.toMap(Event::getId, Function.identity(), (first, duplicate) -> first))
+                .values().stream().toList();
+        Map<Long, EventShortDto> summaries = eventService.toShortDtos(events).stream()
+                .collect(Collectors.toMap(EventShortDto::getId, Function.identity()));
+        return compilations.stream()
+                .map(compilation -> new CompilationDto(
+                        compilation.getId(),
+                        compilation.getEvents().stream()
+                                .filter(event -> event.getState() == EventState.PUBLISHED)
+                                .map(event -> summaries.get(event.getId()))
+                                .toList(),
+                        compilation.getPinned(),
+                        compilation.getTitle()))
+                .toList();
     }
 }

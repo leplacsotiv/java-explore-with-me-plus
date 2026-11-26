@@ -17,14 +17,13 @@ import ru.practicum.gateway.event.repository.EventRepository;
 import ru.practicum.gateway.exception.BadRequestException;
 import ru.practicum.gateway.exception.ConflictException;
 import ru.practicum.gateway.exception.NotFoundException;
-import ru.practicum.gateway.request.model.RequestStatus;
-import ru.practicum.gateway.request.repository.ParticipationRequestRepository;
 import ru.practicum.gateway.util.OffsetPageRequest;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @RequiredArgsConstructor
@@ -35,7 +34,7 @@ public class AdminEventService {
 
     private final EventRepository eventRepository;
     private final CategoryRepository categoryRepository;
-    private final ParticipationRequestRepository requestRepository;
+    private final RequestCountService requestCountService;
 
     public List<EventFullDto> getEvents(List<Long> users,
                                         List<String> states,
@@ -54,7 +53,7 @@ public class AdminEventService {
         Specification<Event> specification = Specification.where(null);
         if (users != null && !users.isEmpty()) {
             specification = specification.and((root, query, builder) ->
-                    root.get("initiator").get("id").in(users));
+                    root.get("initiatorId").in(users));
         }
         if (!eventStates.isEmpty()) {
             specification = specification.and((root, query, builder) ->
@@ -74,9 +73,10 @@ public class AdminEventService {
         }
 
         OffsetPageRequest pageable = new OffsetPageRequest(from, size, Sort.by("id"));
-        return eventRepository.findAll(specification, pageable)
-                .stream()
-                .map(this::toFullDto)
+        List<Event> events = eventRepository.findAll(specification, pageable).getContent();
+        Map<Long, Long> counts = requestCountService.load(events.stream().map(Event::getId).toList(), false);
+        return events.stream()
+                .map(event -> toFullDto(event, counts))
                 .toList();
     }
 
@@ -119,13 +119,12 @@ public class AdminEventService {
             event.setState(EventState.CANCELED);
         }
 
-        return toFullDto(eventRepository.save(event));
+        return toFullDto(eventRepository.save(event), requestCountService.load(List.of(eventId), false));
     }
 
-    private EventFullDto toFullDto(Event event) {
+    private EventFullDto toFullDto(Event event, Map<Long, Long> counts) {
         EventFullDto dto = EventMapper.toEventFullDto(event);
-        dto.setConfirmedRequests(requestRepository.countByEventIdAndStatus(
-                event.getId(), RequestStatus.CONFIRMED));
+        dto.setConfirmedRequests(counts.getOrDefault(event.getId(), 0L));
         return dto;
     }
 

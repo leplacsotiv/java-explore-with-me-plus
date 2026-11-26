@@ -3,5 +3,7 @@
 !infra/discovery-server/target/discovery-server-*.jar
 !infra/config-server/target/config-server-*.jar
 !infra/gateway-server/target/gateway-server-*.jar
-!core/main-service/target/main-service-*.jar
+!core/event-service/target/event-service-*.jar
+!core/request-service/target/request-service-*.jar
+!core/user-service/target/user-service-*.jar
 !stats/stats-server/target/stats-server-*.jar
