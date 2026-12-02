@@ -85,7 +85,7 @@ def verify_http_chain():
     # The official raw-gRPC fixture uses IDs 1..20 without creating core entities.
     # Reserve fresh IDs in this isolated test DB so those synthetic histories cannot collide.
     for service, database, table in [("user-db", "users", "users"), ("event-db", "events", "events")]:
-        sql(service, database, f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM {table}),0), {int(time.time() * 1000)}))")
+        sql(service, database, f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), GREATEST(COALESCE((SELECT MAX(id) FROM {table}),0), 1000))")
     owner, viewer, peer, cold = [new_user(name) for name in ("Owner", "Viewer", "Peer", "Cold start")]
     category = request(GATEWAY + "/admin/categories", method="POST", expected=201,
                        body={"name": "Recommend " + uuid4().hex[:8]})
