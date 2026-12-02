@@ -24,10 +24,12 @@ class NativeConfigServerTests {
 
     @ParameterizedTest
     @CsvSource({
-        "event-service,0,stats.client.discovery-enabled,true",
+        "event-service,0,grpc.client.collector.address,discovery:///collector",
         "request-service,0,spring.sql.init.mode,always",
         "user-service,0,spring.sql.init.mode,always",
-        "stats-server,0,spring.sql.init.mode,always",
+        "collector,0,grpc.server.port,0",
+        "aggregator,0,server.port,0",
+        "analyzer,0,spring.sql.init.mode,always",
         "gateway-server,8080,spring.cloud.gateway.routes[0].uri,lb://user-service"
     })
     void servesApplicationSpecificConfiguration(String application, String port, String property, String value) {

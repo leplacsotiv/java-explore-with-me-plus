@@ -1,6 +1,7 @@
 """HTTP and Compose helpers for reproducible tests on an isolated stack."""
 
 import json
+import os
 import subprocess
 import time
 from datetime import datetime, timedelta
@@ -11,8 +12,8 @@ from uuid import uuid4
 GATEWAY = "http://127.0.0.1:8080"
 
 
-def request(url, *, method="GET", body=None, expected=200):
-    headers = {"Accept": "application/json"}
+def request(url, *, method="GET", body=None, expected=200, headers=None):
+    headers = {"Accept": "application/json", **(headers or {})}
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -45,7 +46,7 @@ def eventually(check, timeout=100):
     while True:
         try:
             return check()
-        except (AssertionError, URLError, TimeoutError, ConnectionError):
+        except (AssertionError, URLError, TimeoutError, ConnectionError, subprocess.CalledProcessError):
             if time.monotonic() >= deadline:
                 raise
             time.sleep(2)
@@ -75,3 +76,25 @@ def published_event(owner, category, **options):
                     body=event_body(category["id"], **options))
     return request(f"{GATEWAY}/admin/events/{event['id']}", method="PATCH",
                    body={"stateAction": "PUBLISH_EVENT"})
+
+
+def sql(service, database, statement):
+    return subprocess.check_output(["docker", "compose", "exec", "-T", service, "psql", "-U", database,
+                                    "-d", database, "-At", "-c", statement], text=True).strip()
+
+
+def grpc(service, method, payload):
+    instance = request(f"http://127.0.0.1:8761/eureka/apps/{service.upper()}")["application"]["instance"][0]
+    grpc_port = int(instance["metadata"]["gRPC_port"])
+    assert grpc_port > 0 and grpc_port != int(instance["port"]["$"]), instance
+    network = os.environ.get("COMPOSE_PROJECT_NAME", "java-explore-with-me-plus") + "_default"
+    result = subprocess.check_output([
+        "docker", "run", "--rm", "--network", network, "fullstorydev/grpcurl:v1.9.3", "-plaintext",
+        "-max-time", "8", "-d", json.dumps(payload), f"{instance['hostName']}:{grpc_port}", method], text=True)
+    decoder = json.JSONDecoder()
+    items = []
+    while result.strip():
+        item, end = decoder.raw_decode(result.lstrip())
+        items.append(item)
+        result = result.lstrip()[end:]
+    return items

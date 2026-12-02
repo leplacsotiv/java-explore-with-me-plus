@@ -41,7 +41,7 @@ class GatewayRouteTests {
 
     @BeforeAll
     static void startBackends() throws IOException {
-        for (String name : new String[]{"event-service", "request-service", "user-service", "stats-server"}) {
+        for (String name : new String[]{"event-service", "request-service", "user-service"}) {
             HttpServer backend = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
             backend.createContext("/", exchange -> {
                 byte[] body = (name + " " + exchange.getRequestMethod() + " " + exchange.getRequestURI())
@@ -84,12 +84,13 @@ class GatewayRouteTests {
     }
 
     @Test
-    void routesBothStatisticsOperationsThroughGateway() {
-        gateway().post().uri("/hit").exchange().expectStatus().isOk()
-                .expectBody(String.class).isEqualTo("stats-server POST /hit");
-        gateway().get().uri("/stats?unique=true").exchange().expectStatus().isOk()
-                .expectBody(String.class).isEqualTo("stats-server GET /stats?unique=true");
-        gateway().delete().uri("/stats").exchange().expectStatus().isNotFound();
+    void routesRecommendationApiAndDoesNotExposeRetiredStatisticsApi() {
+        gateway().get().uri("/events/recommendations").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("event-service GET /events/recommendations");
+        gateway().put().uri("/events/42/like").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("event-service PUT /events/42/like");
+        gateway().post().uri("/hit").exchange().expectStatus().isNotFound();
+        gateway().get().uri("/stats").exchange().expectStatus().isNotFound();
     }
 
     @Test
