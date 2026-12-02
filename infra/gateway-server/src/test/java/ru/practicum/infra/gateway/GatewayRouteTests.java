@@ -14,6 +14,8 @@ import org.springframework.test.web.reactive.server.WebTestClient;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -25,49 +27,76 @@ import java.nio.charset.StandardCharsets;
 @ActiveProfiles("test")
 class GatewayRouteTests {
 
-    private static HttpServer backend;
+    private static final Map<String, HttpServer> BACKENDS = new LinkedHashMap<>();
 
     @LocalServerPort
     private int port;
 
     @DynamicPropertySource
-    static void registerBackend(DynamicPropertyRegistry registry) {
-        registry.add("spring.cloud.discovery.client.simple.instances.main-service[0].uri",
-                () -> "http://localhost:" + backend.getAddress().getPort());
+    static void registerBackends(DynamicPropertyRegistry registry) {
+        BACKENDS.forEach((name, backend) -> registry.add(
+                "spring.cloud.discovery.client.simple.instances." + name + "[0].uri",
+                () -> "http://localhost:" + backend.getAddress().getPort()));
     }
 
     @BeforeAll
-    static void startBackend() throws IOException {
-        backend = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
-        backend.createContext("/", exchange -> {
-            byte[] body = (exchange.getRequestMethod() + " " + exchange.getRequestURI())
-                    .getBytes(StandardCharsets.UTF_8);
-            try (exchange) {
-                exchange.sendResponseHeaders(200, body.length);
-                exchange.getResponseBody().write(body);
-            }
-        });
-        backend.start();
+    static void startBackends() throws IOException {
+        for (String name : new String[]{"event-service", "request-service", "user-service", "stats-server"}) {
+            HttpServer backend = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+            backend.createContext("/", exchange -> {
+                byte[] body = (name + " " + exchange.getRequestMethod() + " " + exchange.getRequestURI())
+                        .getBytes(StandardCharsets.UTF_8);
+                try (exchange) {
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            });
+            backend.start();
+            BACKENDS.put(name, backend);
+        }
     }
 
     @AfterAll
-    static void stopBackend() {
-        backend.stop(0);
+    static void stopBackends() {
+        BACKENDS.values().forEach(server -> server.stop(0));
     }
 
     @Test
     void forwardsMethodPathAndQueryToTheDiscoveredInstance() {
-        gateway().get().uri("/events/42?size=2").exchange()
-                .expectStatus().isOk()
-                .expectBody(String.class).isEqualTo("GET /events/42?size=2");
-        gateway().post().uri("/admin/categories").exchange()
-                .expectStatus().isOk()
-                .expectBody(String.class).isEqualTo("POST /admin/categories");
+        gateway().get().uri("/events/42?size=2").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("event-service GET /events/42?size=2");
+        gateway().post().uri("/admin/categories").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("event-service POST /admin/categories");
+        gateway().post().uri("/admin/users").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("user-service POST /admin/users");
     }
 
     @Test
-    void onlyRoutesExploreWithMeApi() {
-        gateway().get().uri("/stats").exchange().expectStatus().isNotFound();
+    void routesParticipationBeforeTheMoreGeneralEventPath() {
+        gateway().post().uri("/users/7/events").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("event-service POST /users/7/events");
+        gateway().patch().uri("/users/7/events/42/requests").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("request-service PATCH /users/7/events/42/requests");
+        gateway().get().uri("/users/7/requests").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("request-service GET /users/7/requests");
+        gateway().patch().uri("/users/7/requests/5/cancel").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("request-service PATCH /users/7/requests/5/cancel");
+    }
+
+    @Test
+    void routesBothStatisticsOperationsThroughGateway() {
+        gateway().post().uri("/hit").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("stats-server POST /hit");
+        gateway().get().uri("/stats?unique=true").exchange().expectStatus().isOk()
+                .expectBody(String.class).isEqualTo("stats-server GET /stats?unique=true");
+        gateway().delete().uri("/stats").exchange().expectStatus().isNotFound();
+    }
+
+    @Test
+    void doesNotExposeInternalApis() {
+        gateway().get().uri("/internal/users/7").exchange().expectStatus().isNotFound();
+        gateway().get().uri("/internal/events/42").exchange().expectStatus().isNotFound();
+        gateway().get().uri("/internal/requests/counts?eventIds=42").exchange().expectStatus().isNotFound();
     }
 
     private WebTestClient gateway() {

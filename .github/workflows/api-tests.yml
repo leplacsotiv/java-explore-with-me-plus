@@ -3,13 +3,16 @@ name: Explore With Me API Tests
 on:
   pull_request:
 
+env:
+  COMPOSE_PROJECT_NAME: ewm-stage2-ci
+
 permissions:
   contents: read
 
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
@@ -23,7 +26,7 @@ jobs:
         run: mvn --no-transfer-progress -P check clean verify
 
       - name: Start Spring Cloud stack
-        run: docker compose up -d --build --wait --wait-timeout 180
+        run: docker compose up -d --build --wait --wait-timeout 240
 
       - name: Verify discovery, configuration, routing and statistics
         run: python3 scripts/smoke-test.py
@@ -41,16 +44,12 @@ jobs:
       - name: Run Practicum Postman collections
         run: |
           npm install --global newman@6.2.2
-          stats_port="$(curl -fsS -H 'Accept: application/json' localhost:8761/eureka/apps/STATS-SERVER |
-            jq -er '.application.instance[0].port["$"]')"
-          network="$(docker inspect "$(docker compose ps -q stats-server)" |
-            jq -er '.[0].NetworkSettings.Networks | keys[0]')"
-          docker run -d --rm --name ewm-postman-relay \
-            --network "$network" -p 127.0.0.1:9090:9090 alpine:3.22 \
-            sh -ec "apk add --no-cache socat && exec socat TCP-LISTEN:9090,reuseaddr,fork TCP:stats-server:$stats_port"
-          curl -fsS --retry 15 --retry-all-errors --retry-delay 1 localhost:9090/actuator/health
-          newman run practicum-tests/postman/ewm-main-service.json --delay-request 50
-          newman run practicum-tests/postman/ewm-stat-service.json --delay-request 50
+          python3 scripts/prepare-postman.py practicum-tests/postman /tmp/ewm-postman
+          newman run /tmp/ewm-postman/ewm-main-service.json --delay-request 50
+          newman run /tmp/ewm-postman/ewm-stat-service.json --delay-request 50
+
+      - name: Verify service outages and recovery
+        run: python3 scripts/resilience-test.py
 
       - name: Print Compose logs
         if: failure()
@@ -58,8 +57,4 @@ jobs:
 
       - name: Stop test containers
         if: always()
-        run: |
-          if docker container inspect ewm-postman-relay >/dev/null 2>&1; then
-            docker stop ewm-postman-relay
-          fi
-          docker compose down
+        run: docker compose down

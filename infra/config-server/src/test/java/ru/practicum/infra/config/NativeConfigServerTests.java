@@ -24,9 +24,11 @@ class NativeConfigServerTests {
 
     @ParameterizedTest
     @CsvSource({
-        "main-service,0,stats.client.discovery-enabled,true",
+        "event-service,0,stats.client.discovery-enabled,true",
+        "request-service,0,spring.sql.init.mode,always",
+        "user-service,0,spring.sql.init.mode,always",
         "stats-server,0,spring.sql.init.mode,always",
-        "gateway-server,8080,spring.cloud.gateway.routes[0].uri,lb://main-service"
+        "gateway-server,8080,spring.cloud.gateway.routes[0].uri,lb://user-service"
     })
     void servesApplicationSpecificConfiguration(String application, String port, String property, String value) {
         ResponseEntity<JsonNode> response = restTemplate.getForEntity("/" + application + "/default", JsonNode.class);

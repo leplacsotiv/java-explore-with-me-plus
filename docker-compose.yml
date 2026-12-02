@@ -8,8 +8,8 @@ x-discovery-env: &discovery-env
 x-health: &health
   interval: 3s
   timeout: 8s
-  retries: 10
-  start_period: 45s
+  retries: 30
+  start_period: 60s
 
 services:
   discovery-server:
@@ -54,17 +54,41 @@ services:
       <<: *health
       test: [CMD, pg_isready, -h, localhost, -U, stats, -d, stats]
 
-  ewm-db:
+  event-db:
     image: postgres:16.1
     environment:
-      POSTGRES_DB: ewm
-      POSTGRES_USER: ewm
-      POSTGRES_PASSWORD: ${EWM_DB_PASSWORD:-ewm}
+      POSTGRES_DB: events
+      POSTGRES_USER: events
+      POSTGRES_PASSWORD: ${EVENT_DB_PASSWORD:-events}
     volumes:
-      - ewm-db-data:/var/lib/postgresql/data
+      - event-db-data:/var/lib/postgresql/data
     healthcheck:
       <<: *health
-      test: [CMD, pg_isready, -h, localhost, -U, ewm, -d, ewm]
+      test: [CMD, pg_isready, -h, localhost, -U, events, -d, events]
+
+  request-db:
+    image: postgres:16.1
+    environment:
+      POSTGRES_DB: requests
+      POSTGRES_USER: requests
+      POSTGRES_PASSWORD: ${REQUEST_DB_PASSWORD:-requests}
+    volumes:
+      - request-db-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *health
+      test: [CMD, pg_isready, -h, localhost, -U, requests, -d, requests]
+
+  user-db:
+    image: postgres:16.1
+    environment:
+      POSTGRES_DB: users
+      POSTGRES_USER: users
+      POSTGRES_PASSWORD: ${USER_DB_PASSWORD:-users}
+    volumes:
+      - user-db-data:/var/lib/postgresql/data
+    healthcheck:
+      <<: *health
+      test: [CMD, pg_isready, -h, localhost, -U, users, -d, users]
 
   stats-server:
     <<: *runtime
@@ -85,25 +109,61 @@ services:
       stats-db:
         condition: service_healthy
 
-  main-service:
+  event-service:
     <<: *runtime
     build:
       dockerfile: docker/Dockerfile
       args:
-        JAR_FILE: core/main-service/target/main-service-*.jar
+        JAR_FILE: core/event-service/target/event-service-*.jar
     environment:
       <<: *discovery-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://ewm-db:5432/ewm
-      SPRING_DATASOURCE_PASSWORD: ${EWM_DB_PASSWORD:-ewm}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://event-db:5432/events
+      SPRING_DATASOURCE_PASSWORD: ${EVENT_DB_PASSWORD:-events}
     healthcheck:
       <<: *health
-      test: [CMD, ewm-healthcheck, main-service]
+      test: [CMD, ewm-healthcheck, event-service]
     depends_on:
       config-server:
         condition: service_healthy
-      stats-server:
+      event-db:
         condition: service_healthy
-      ewm-db:
+
+  request-service:
+    <<: *runtime
+    build:
+      dockerfile: docker/Dockerfile
+      args:
+        JAR_FILE: core/request-service/target/request-service-*.jar
+    environment:
+      <<: *discovery-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://request-db:5432/requests
+      SPRING_DATASOURCE_PASSWORD: ${REQUEST_DB_PASSWORD:-requests}
+    healthcheck:
+      <<: *health
+      test: [CMD, ewm-healthcheck, request-service]
+    depends_on:
+      config-server:
+        condition: service_healthy
+      request-db:
+        condition: service_healthy
+
+  user-service:
+    <<: *runtime
+    build:
+      dockerfile: docker/Dockerfile
+      args:
+        JAR_FILE: core/user-service/target/user-service-*.jar
+    environment:
+      <<: *discovery-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://user-db:5432/users
+      SPRING_DATASOURCE_PASSWORD: ${USER_DB_PASSWORD:-users}
+    healthcheck:
+      <<: *health
+      test: [CMD, ewm-healthcheck, user-service]
+    depends_on:
+      config-server:
+        condition: service_healthy
+      user-db:
         condition: service_healthy
 
   gateway-server:
@@ -121,10 +181,10 @@ services:
     depends_on:
       config-server:
         condition: service_healthy
-      main-service:
-        condition: service_healthy
 
 volumes:
-  ewm-db-data:
+  event-db-data:
+  request-db-data:
+  user-db-data:
   stats-db-data:
     name: ${STATS_DB_VOLUME:-${COMPOSE_PROJECT_NAME}_stats-db-data}
