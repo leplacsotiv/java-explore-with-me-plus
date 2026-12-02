@@ -17,6 +17,7 @@ import ru.practicum.stats.common.KafkaTopics;
 
 import java.nio.ByteBuffer;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -42,6 +43,27 @@ class AggregationProcessorTest {
         output = mock(Producer.class);
         calculator = new SimilarityCalculator();
         processor = new AggregationProcessor(calculator, input, output, "similarities", TIMEOUT);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void preEpochActionKeepsPayloadTimeWithoutSettingKafkaRecordTime() throws Exception {
+        Instant originalTime = Instant.parse("1969-12-31T23:59:59.999Z");
+        when(output.send(any())).thenAnswer(invocation -> {
+            ProducerRecord<String, EventSimilarityAvro> message = invocation.getArgument(0);
+            assertNull(message.timestamp(), "The producer must assign publication time to the Kafka record");
+            assertEquals(originalTime, message.value().getTimestamp());
+            return CompletableFuture.completedFuture(null);
+        });
+
+        processor.process(record(7, new UserActionAvro(1L, 10L, ActionTypeAvro.VIEW, originalTime)));
+        processor.process(record(8, new UserActionAvro(1L, 20L, ActionTypeAvro.VIEW, originalTime)));
+
+        ArgumentCaptor<ProducerRecord<String, EventSimilarityAvro>> messages = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(output).send(messages.capture());
+        assertEquals("10:20", messages.getValue().key());
+        assertEquals(1, messages.getValue().value().getScore());
+        verify(input).commitSync(Map.of(PARTITION, new OffsetAndMetadata(9)), TIMEOUT);
     }
 
     @Test

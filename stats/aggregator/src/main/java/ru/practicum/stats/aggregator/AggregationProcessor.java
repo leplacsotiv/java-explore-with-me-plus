@@ -47,8 +47,9 @@ public class AggregationProcessor {
         }
 
         for (EventSimilarityAvro update : pending.updates()) {
-            ProducerRecord<String, EventSimilarityAvro> message = new ProducerRecord<>(outputTopic, null,
-                    update.getTimestamp().toEpochMilli(), update.getEventA() + ":" + update.getEventB(), update);
+            // Kafka uses publication time; the payload retains the original action time, including pre-epoch values.
+            ProducerRecord<String, EventSimilarityAvro> message = new ProducerRecord<>(outputTopic,
+                    update.getEventA() + ":" + update.getEventB(), update);
             message.headers().add(KafkaTopics.SOURCE_OFFSET_HEADER, ByteBuffer.allocate(Long.BYTES)
                     .putLong(pending.offset()).array());
             output.send(message).get(sendTimeout.toMillis(), TimeUnit.MILLISECONDS);
