@@ -151,7 +151,7 @@ export COMPOSE_PROJECT_NAME=ewm-stage3
 docker compose up -d --build --wait --wait-timeout 240
 ```
 
-`run-services.sh` объединяет обычную Maven-проверку и запуск Compose; профиль `check` отдельно включает Checkstyle и SpotBugs. Compose поднимает четыре PostgreSQL 16.1 (`events`, `requests`, `users`, `analyzer`) и Apache Kafka 3.7.2 в KRaft-режиме. `kafka-init-topics` создаёт два обязательных топика до запуска обработчиков.
+`run-services.sh` объединяет обычную Maven-проверку и запуск Compose; профиль `check` отдельно включает Checkstyle и SpotBugs. Для учебного Compose JVM ограничены heap 128 MiB, одним активным процессором и Serial GC; healthcheck выполняется раз в 10 секунд, тяжёлая Kafka CLI-проверка — раз в 20 секунд. Это уменьшает конкуренцию девяти JVM за ресурсы небольшой Docker VM; настройки не являются оценкой production-нагрузки. Compose поднимает четыре PostgreSQL 16.1 (`events`, `requests`, `users`, `analyzer`) и Apache Kafka 3.7.2 в KRaft-режиме. `kafka-init-topics` создаёт два обязательных топика до запуска обработчиков.
 
 На хост опубликованы Gateway :8080 и Eureka на `127.0.0.1:8761`. Базы, gRPC и Kafka остаются в Compose-сети. Kafka рекламирует **`kafka:29092`**, это адрес для контейнеров, не для клиента на хосте. Например, список топиков можно получить так:
 

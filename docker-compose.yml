@@ -2,12 +2,12 @@ x-runtime: &runtime
   restart: "on-failure:3"
 
 x-discovery-env: &discovery-env
-  JAVA_TOOL_OPTIONS: "-Xms32m -Xmx192m -XX:ActiveProcessorCount=2"
+  JAVA_TOOL_OPTIONS: "-Xms32m -Xmx128m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC"
   EUREKA_SERVER_URL: http://discovery-server:8761/eureka/
   EUREKA_PREFER_IP_ADDRESS: "true"
 
 x-health: &health
-  interval: 3s
+  interval: 10s
   timeout: 8s
   retries: 30
   start_period: 60s
@@ -20,7 +20,7 @@ services:
       args:
         JAR_FILE: infra/discovery-server/target/discovery-server-*.jar
     environment:
-      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx160m -XX:ActiveProcessorCount=2"
+      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx128m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC"
     ports:
       - "127.0.0.1:8761:8761"
     healthcheck:
@@ -80,6 +80,7 @@ services:
       - kafka-data:/var/lib/kafka/data
     healthcheck:
       <<: *health
+      interval: 20s
       test: [CMD, /opt/kafka/bin/kafka-topics.sh, --bootstrap-server, kafka:29092, --list]
 
   kafka-init-topics:
