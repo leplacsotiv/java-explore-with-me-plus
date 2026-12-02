@@ -13,6 +13,9 @@ public interface RequestServiceClient {
     @GetMapping("/internal/requests/counts")
     Map<Long, Long> getConfirmedCounts(@RequestParam("eventIds") List<Long> eventIds);
 
+    @GetMapping("/internal/requests/attended")
+    Boolean hasAttended(@RequestParam("userId") Long userId, @RequestParam("eventId") Long eventId);
+
     @DeleteMapping("/internal/requests/by-events")
     void deleteByEvents(@RequestParam("eventIds") List<Long> eventIds);
 }

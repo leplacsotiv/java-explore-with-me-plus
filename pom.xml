@@ -27,10 +27,19 @@
 		<java.version>21</java.version>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 	    <spring-cloud.version>2023.0.6</spring-cloud.version>
+        <grpc.version>1.63.0</grpc.version>
+        <protobuf.version>3.25.3</protobuf.version>
+        <grpc-spring.version>3.1.0.RELEASE</grpc-spring.version>
+        <avro.version>1.11.3</avro.version>
 	</properties>
 
     <dependencyManagement>
         <dependencies>
+            <dependency><groupId>io.grpc</groupId><artifactId>grpc-bom</artifactId><version>${grpc.version}</version><type>pom</type><scope>import</scope></dependency>
+            <dependency><groupId>com.google.protobuf</groupId><artifactId>protobuf-bom</artifactId><version>${protobuf.version}</version><type>pom</type><scope>import</scope></dependency>
+            <dependency><groupId>net.devh</groupId><artifactId>grpc-server-spring-boot-starter</artifactId><version>${grpc-spring.version}</version></dependency>
+            <dependency><groupId>net.devh</groupId><artifactId>grpc-client-spring-boot-starter</artifactId><version>${grpc-spring.version}</version></dependency>
+            <dependency><groupId>org.apache.avro</groupId><artifactId>avro</artifactId><version>${avro.version}</version></dependency>
             <dependency>
                 <groupId>org.springframework.cloud</groupId>
                 <artifactId>spring-cloud-dependencies</artifactId>

@@ -12,7 +12,10 @@ import ru.practicum.gateway.event.model.EventState;
 import ru.practicum.gateway.event.repository.EventRepository;
 import ru.practicum.gateway.event.service.PublicEventService;
 import ru.practicum.gateway.event.service.RequestCountService;
-import ru.practicum.stats.client.StatsClient;
+import ru.practicum.stats.client.AnalyzerClient;
+import ru.practicum.stats.client.CollectorClient;
+import ru.practicum.gateway.event.client.UserDirectory;
+import ru.practicum.gateway.event.service.RatingService;
 
 import java.util.List;
 import java.util.Map;
@@ -24,12 +27,13 @@ import static org.mockito.Mockito.*;
 
 class PublicCompilationServiceTest {
     @Test
-    void allCompilationEventsShareOneCountsAndStatsRequest() {
+    void allCompilationEventsShareOneCountsAndRatingsRequest() {
         CompilationRepository compilations = mock(CompilationRepository.class);
         RequestServiceClient requests = mock(RequestServiceClient.class);
-        StatsClient stats = mock(StatsClient.class);
+        AnalyzerClient analyzer = mock(AnalyzerClient.class);
         PublicEventService events = new PublicEventService(mock(EventRepository.class),
-                new RequestCountService(requests, new RequestCountsConfiguration().requestCountsCircuitBreaker()), stats);
+                new RequestCountService(requests, new RequestCountsConfiguration().requestCountsCircuitBreaker()),
+                new RatingService(analyzer), mock(UserDirectory.class), mock(CollectorClient.class), analyzer, requests);
         PublicCompilationService service = new PublicCompilationService(compilations, events);
         Event first = event(1, EventState.PUBLISHED);
         Event second = event(2, EventState.PUBLISHED);
@@ -45,9 +49,8 @@ class PublicCompilationServiceTest {
         assertEquals(2, result.get(1).events().size());
         verify(requests).getConfirmedCounts(argThat(ids -> ids.size() == 2 && ids.containsAll(List.of(1L, 2L))));
         verifyNoMoreInteractions(requests);
-        verify(stats).getStats(any(), any(), argThat(uris -> uris.size() == 2
-                && uris.containsAll(List.of("/events/1", "/events/2"))), eq(true));
-        verifyNoMoreInteractions(stats);
+        verify(analyzer).ratings(argThat(ids -> ids.size() == 2 && ids.containsAll(List.of(1L, 2L))));
+        verifyNoMoreInteractions(analyzer);
     }
 
     private Event event(long id, EventState state) {

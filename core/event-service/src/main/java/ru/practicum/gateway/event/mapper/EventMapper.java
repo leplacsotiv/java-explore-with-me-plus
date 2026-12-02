@@ -57,7 +57,7 @@ public class EventMapper {
                 .createdOn(event.getCreatedOn())
                 .publishedOn(event.getPublishedOn())
                 .confirmedRequests(0L)
-                .views(0L)
+                .rating(0.0)
                 .build();
     }
 
@@ -75,7 +75,7 @@ public class EventMapper {
                 .paid(event.getPaid())
                 .title(event.getTitle())
                 .confirmedRequests(0L)
-                .views(0L)
+                .rating(0.0)
                 .build();
     }
 

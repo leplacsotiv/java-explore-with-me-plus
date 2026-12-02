@@ -10,7 +10,12 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Pageable;
-import org.springframework.web.client.RestClientException;
+import io.grpc.Status;
+import ru.practicum.ewm.stats.proto.ActionTypeProto;
+import ru.practicum.ewm.stats.proto.RecommendedEventProto;
+import ru.practicum.gateway.event.client.UserDirectory;
+import ru.practicum.gateway.exception.BadRequestException;
+import ru.practicum.gateway.exception.NotFoundException;
 import ru.practicum.gateway.category.model.Category;
 import ru.practicum.gateway.event.client.RequestCountsConfiguration;
 import ru.practicum.gateway.event.client.RequestServiceClient;
@@ -19,8 +24,8 @@ import ru.practicum.gateway.event.model.Event;
 import ru.practicum.gateway.event.model.EventState;
 import ru.practicum.gateway.event.repository.EventRepository;
 import ru.practicum.gateway.exception.ServiceUnavailableException;
-import ru.practicum.stats.client.StatsClient;
-import ru.practicum.stats.dto.ViewStats;
+import ru.practicum.stats.client.AnalyzerClient;
+import ru.practicum.stats.client.CollectorClient;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -39,14 +44,19 @@ class PublicEventServiceTest {
     @Mock
     private RequestServiceClient requestClient;
     @Mock
-    private StatsClient statsClient;
+    private AnalyzerClient analyzerClient;
+    @Mock
+    private CollectorClient collectorClient;
+    @Mock
+    private UserDirectory userDirectory;
     private PublicEventService service;
 
     @BeforeEach
     void setUp() {
         RequestCountService counts = new RequestCountService(requestClient,
                 new RequestCountsConfiguration().requestCountsCircuitBreaker());
-        service = new PublicEventService(eventRepository, counts, statsClient);
+        service = new PublicEventService(eventRepository, counts, new RatingService(analyzerClient),
+                userDirectory, collectorClient, analyzerClient, requestClient);
     }
 
     @Test
@@ -60,6 +70,8 @@ class PublicEventServiceTest {
         assertEquals("Initiator snapshot", result.getFirst().getInitiator().getName());
         verify(requestClient).getConfirmedCounts(List.of(1L, 2L));
         verifyNoMoreInteractions(requestClient);
+        verify(analyzerClient).ratings(List.of(1L, 2L));
+        verifyNoInteractions(collectorClient, userDirectory);
     }
 
     @Test
@@ -94,36 +106,33 @@ class PublicEventServiceTest {
         when(requestClient.getConfirmedCounts(anyList())).thenThrow(unavailable());
 
         assertThrows(ServiceUnavailableException.class, () -> list(true, "EVENT_DATE", 0, 10));
-        verifyNoInteractions(statsClient);
+        verifyNoInteractions(analyzerClient, collectorClient);
     }
 
     @Test
-    void viewsSortPrecedesPaginationAndUsesOriginalStatsApplication() {
+    void ratingSortPrecedesPaginationAndKeepsFractionalWeights() {
         givenEvents(List.of(event(1, 1), event(2, 1), event(3, 1)));
         when(requestClient.getConfirmedCounts(anyList())).thenReturn(Map.of());
-        when(statsClient.getStats(any(), any(), anyList(), eq(true))).thenReturn(List.of(
-                new ViewStats("ewm-main-service", "/events/1", 5L),
-                new ViewStats("ewm-main-service", "/events/2", 10L),
-                new ViewStats("ewm-main-service", "/events/3", 7L),
-                new ViewStats("another-app", "/events/1", 100L)));
+        when(analyzerClient.ratings(List.of(1L, 2L, 3L))).thenReturn(Map.of(1L, 0.4, 2L, 1.8, 3L, 0.8));
 
-        List<EventShortDto> result = list(false, "VIEWS", 1, 1);
+        List<EventShortDto> result = list(false, "RATING", 1, 1);
 
         assertEquals(3L, result.getFirst().getId());
-        assertEquals(7L, result.getFirst().getViews());
+        assertEquals(0.8, result.getFirst().getRating());
     }
 
     @Test
     void publishedEventRemainsReadableDuringBothEnrichmentOutages() {
         when(eventRepository.findByIdAndState(1L, EventState.PUBLISHED)).thenReturn(Optional.of(event(1, 1)));
         when(requestClient.getConfirmedCounts(anyList())).thenThrow(unavailable());
-        when(statsClient.getStats(any(), any(), anyList(), eq(true)))
-                .thenThrow(new RestClientException("stats unavailable"));
+        when(analyzerClient.ratings(anyList())).thenThrow(Status.UNAVAILABLE.asRuntimeException());
+        doThrow(Status.DEADLINE_EXCEEDED.asRuntimeException()).when(collectorClient)
+                .collect(7L, 1L, ActionTypeProto.ACTION_VIEW);
 
-        var result = service.getEvent(1L);
+        var result = service.getEvent(1L, 7L);
 
         assertEquals(0L, result.getConfirmedRequests());
-        assertEquals(0L, result.getViews());
+        assertEquals(0.0, result.getRating());
         assertEquals(11L, result.getInitiator().getId());
         assertEquals("Initiator snapshot", result.getInitiator().getName());
     }
@@ -134,7 +143,147 @@ class PublicEventServiceTest {
 
         assertTrue(list(false, "EVENT_DATE", 0, 10).isEmpty());
 
-        verifyNoInteractions(requestClient, statsClient);
+        verifyNoInteractions(requestClient, analyzerClient, collectorClient, userDirectory);
+    }
+
+    @Test
+    void successfulPublishedReadValidatesUserAndCollectsView() {
+        when(eventRepository.findByIdAndState(1L, EventState.PUBLISHED)).thenReturn(Optional.of(event(1, 1)));
+        when(analyzerClient.ratings(List.of(1L))).thenReturn(Map.of(1L, 0.4));
+
+        var result = service.getEvent(1L, 7L);
+
+        assertEquals(0.4, result.getRating());
+        var order = inOrder(userDirectory, collectorClient);
+        order.verify(userDirectory).getUser(7L);
+        order.verify(collectorClient).collect(7L, 1L, ActionTypeProto.ACTION_VIEW);
+    }
+
+    @Test
+    void missingOrUnpublishedEventDoesNotProduceView() {
+        when(eventRepository.findByIdAndState(1L, EventState.PUBLISHED)).thenReturn(Optional.empty());
+
+        assertThrows(NotFoundException.class, () -> service.getEvent(1L, 7L));
+
+        verifyNoInteractions(collectorClient, analyzerClient);
+    }
+
+    @Test
+    void nonexistentUserDoesNotProduceView() {
+        when(eventRepository.findByIdAndState(1L, EventState.PUBLISHED)).thenReturn(Optional.of(event(1, 1)));
+        when(userDirectory.getUser(7L)).thenThrow(new NotFoundException("User not found"));
+
+        assertThrows(NotFoundException.class, () -> service.getEvent(1L, 7L));
+
+        verifyNoInteractions(collectorClient, analyzerClient);
+    }
+
+    @Test
+    void recommendationsPreserveRankRemoveMissingUnpublishedAndDuplicateIds() {
+        when(analyzerClient.recommendations(7L, 10)).thenReturn(List.of(
+                recommendation(3, 0.95), recommendation(1, 0.9), recommendation(2, 0.8),
+                recommendation(404, 0.7), recommendation(3, 0.6)));
+        Event pending = event(2, 1);
+        pending.setState(EventState.PENDING);
+        when(eventRepository.findAllById(List.of(3L, 1L, 2L, 404L)))
+                .thenReturn(List.of(event(1, 1), pending, event(3, 1)));
+        when(analyzerClient.ratings(List.of(3L, 1L))).thenReturn(Map.of(3L, 8.4, 1L, 0.4));
+
+        var result = service.getRecommendations(7L, 10);
+
+        assertEquals(List.of(3L, 1L), result.stream().map(EventShortDto::getId).toList());
+        assertEquals(8.4, result.getFirst().getRating());
+        verify(requestClient).getConfirmedCounts(List.of(3L, 1L));
+        verify(analyzerClient).ratings(List.of(3L, 1L));
+        verifyNoInteractions(collectorClient);
+    }
+
+    @Test
+    void coldStartRecommendationsAreEmptyWithoutExtraCalls() {
+        when(analyzerClient.recommendations(7L, 10)).thenReturn(List.of());
+
+        assertTrue(service.getRecommendations(7L, 10).isEmpty());
+
+        verifyNoInteractions(eventRepository, requestClient, collectorClient);
+        verify(analyzerClient, never()).ratings(anyList());
+    }
+
+    @Test
+    void recommendationFailureIsNotDisguisedAsColdStart() {
+        when(analyzerClient.recommendations(7L, 10)).thenThrow(Status.UNAVAILABLE.asRuntimeException());
+
+        assertThrows(ServiceUnavailableException.class, () -> service.getRecommendations(7L, 10));
+    }
+
+    @Test
+    void likeRequiresConfirmedParticipationAtPastEvent() {
+        givenPastEvent();
+        when(requestClient.hasAttended(7L, 1L)).thenReturn(true);
+
+        service.like(1L, 7L);
+
+        verify(userDirectory).getUser(7L);
+        verify(collectorClient).collect(7L, 1L, ActionTypeProto.ACTION_LIKE);
+        verifyNoInteractions(analyzerClient);
+    }
+
+    @Test
+    void futureEventCannotBeLikedEvenWithConfirmedRequest() {
+        when(eventRepository.findByIdAndState(1L, EventState.PUBLISHED)).thenReturn(Optional.of(event(1, 1)));
+
+        assertThrows(BadRequestException.class, () -> service.like(1L, 7L));
+
+        verifyNoInteractions(collectorClient, requestClient);
+    }
+
+    @Test
+    void pendingCanceledRejectedOrAbsentRequestCannotAuthorizeLike() {
+        givenPastEvent();
+        when(requestClient.hasAttended(7L, 1L)).thenReturn(false);
+
+        assertThrows(BadRequestException.class, () -> service.like(1L, 7L));
+
+        verifyNoInteractions(collectorClient);
+    }
+
+    @Test
+    void attendanceServiceFailureDoesNotAuthorizeLike() {
+        givenPastEvent();
+        when(requestClient.hasAttended(7L, 1L)).thenThrow(unavailable());
+
+        assertThrows(ServiceUnavailableException.class, () -> service.like(1L, 7L));
+
+        verifyNoInteractions(collectorClient);
+    }
+
+    @Test
+    void collectorFailureDoesNotReportLikeSuccess() {
+        givenPastEvent();
+        when(requestClient.hasAttended(7L, 1L)).thenReturn(true);
+        doThrow(Status.UNAVAILABLE.asRuntimeException()).when(collectorClient)
+                .collect(7L, 1L, ActionTypeProto.ACTION_LIKE);
+
+        assertThrows(ServiceUnavailableException.class, () -> service.like(1L, 7L));
+    }
+
+    @Test
+    void ratingsFailureStillReturnsOrdinaryListWithoutViews() {
+        givenEvents(List.of(event(1, 1)));
+        when(analyzerClient.ratings(List.of(1L))).thenThrow(Status.DEADLINE_EXCEEDED.asRuntimeException());
+
+        assertEquals(0.0, list(false, "EVENT_DATE", 0, 10).getFirst().getRating());
+
+        verifyNoInteractions(collectorClient);
+    }
+
+    private void givenPastEvent() {
+        Event past = event(1, 1);
+        past.setEventDate(LocalDateTime.now().minusHours(1));
+        when(eventRepository.findByIdAndState(1L, EventState.PUBLISHED)).thenReturn(Optional.of(past));
+    }
+
+    private RecommendedEventProto recommendation(long id, double score) {
+        return RecommendedEventProto.newBuilder().setEventId(id).setScore(score).build();
     }
 
     private List<EventShortDto> list(boolean available, String sort, int from, int size) {
