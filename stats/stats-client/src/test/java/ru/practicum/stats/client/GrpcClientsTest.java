@@ -4,7 +4,6 @@ import com.google.protobuf.Empty;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.Status;
-import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
 import io.grpc.stub.StreamObserver;
@@ -24,14 +23,15 @@ import ru.practicum.ewm.stats.proto.UserPredictionsRequestProto;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Real in-process gRPC calls through generated stubs; the server's business results are fixtures. */
 class GrpcClientsTest {
-    private final AnalyzerClient analyzer = new AnalyzerClient();
-    private final CollectorClient collector = new CollectorClient();
+    private final GrpcAnalyzerClient analyzer = new GrpcAnalyzerClient();
+    private final GrpcCollectorClient collector = new GrpcCollectorClient();
     private final Dashboard endpoint = new Dashboard();
     private Server server;
     private ManagedChannel channel;
@@ -65,10 +65,10 @@ class GrpcClientsTest {
 
     @Test
     void drainsCompleteStreamsAndPreservesServerOrder() {
-        assertEquals(List.of(event(31, .9), event(32, .8)), analyzer.recommendations(7, 2));
+        assertEquals(Optional.of(List.of(new ScoredEvent(31, .9), new ScoredEvent(32, .8))), analyzer.recommendations(7, 2));
         assertEquals(7, endpoint.predictions.getUserId());
         assertEquals(2, endpoint.predictions.getMaxResults());
-        assertEquals(List.of(event(42, .75)), analyzer.similarEvents(1, 7, 3));
+        assertEquals(Optional.of(List.of(new ScoredEvent(42, .75))), analyzer.similarEvents(1, 7, 3));
         assertEquals(1, endpoint.similar.getEventId());
         assertEquals(7, endpoint.similar.getUserId());
         assertEquals(3, endpoint.similar.getMaxResults());
@@ -76,16 +76,16 @@ class GrpcClientsTest {
 
     @Test
     void ratingsBatchDeduplicatesIdsAndEmptyInputNeedsNoRpc() {
-        assertEquals(Map.of(), analyzer.ratings(List.of()));
+        assertEquals(Optional.of(Map.of()), analyzer.ratings(List.of()));
         assertNull(endpoint.counts);
-        assertEquals(Map.of(2L, .5, 3L, .5), analyzer.ratings(List.of(2L, 3L, 2L)));
+        assertEquals(Optional.of(Map.of(2L, .5, 3L, .5)), analyzer.ratings(List.of(2L, 3L, 2L)));
         assertEquals(List.of(2L, 3L), endpoint.counts.getEventIdList());
     }
 
     @Test
     void largeRatingsQueryUsesTwoBatchesWithNoLostScoresAndOneAbsoluteDeadline() {
         List<Long> ids = java.util.stream.LongStream.rangeClosed(1, 1001).boxed().toList();
-        Map<Long, Double> ratings = analyzer.ratings(ids);
+        Map<Long, Double> ratings = analyzer.ratings(ids).orElseThrow();
         assertEquals(1001, ratings.size());
         assertEquals(.5, ratings.get(1001L));
         assertEquals(List.of(1000, 1), endpoint.countBatches.stream()
@@ -97,28 +97,26 @@ class GrpcClientsTest {
     @Test
     void emptyStreamIsAnEmptyRecommendationList() {
         endpoint.empty = true;
-        assertEquals(List.of(), analyzer.recommendations(7, 2));
+        assertEquals(Optional.of(List.of()), analyzer.recommendations(7, 2));
     }
 
     @Test
     void failureAfterOneMessageDoesNotReturnPartialRecommendations() {
         endpoint.fail = true;
-        StatusRuntimeException failure = assertThrows(StatusRuntimeException.class, () -> analyzer.recommendations(7, 2));
-        assertEquals(Status.Code.UNAVAILABLE, failure.getStatus().getCode());
+        assertEquals(Optional.empty(), analyzer.recommendations(7, 2));
     }
 
     @Test
     void deadlineTerminatesAStreamThatNeverCompletes() {
         endpoint.hang = true;
         ReflectionTestUtils.setField(analyzer, "deadlineMillis", 50L);
-        StatusRuntimeException failure = assertThrows(StatusRuntimeException.class, () -> analyzer.recommendations(7, 2));
-        assertEquals(Status.Code.DEADLINE_EXCEEDED, failure.getStatus().getCode());
+        assertEquals(Optional.empty(), analyzer.recommendations(7, 2));
     }
 
     @Test
     void collectorSendsIdsActionAndCurrentTimestampThroughGeneratedStub() {
         long before = java.time.Instant.now().getEpochSecond();
-        collector.collect(7, 9, ActionTypeProto.ACTION_LIKE);
+        assertTrue(collector.collect(7, 9, ActionType.LIKE));
         assertEquals(7, receivedAction.getUserId());
         assertEquals(9, receivedAction.getEventId());
         assertEquals(ActionTypeProto.ACTION_LIKE, receivedAction.getActionType());
@@ -128,12 +126,22 @@ class GrpcClientsTest {
     }
 
     @Test
-    void collectorDeadlinePropagatesFailureInsteadOfPretendingSuccess() {
+    void collectorDeadlineReturnsUnconfirmedInsteadOfPretendingSuccess() {
         hangCollector = true;
         ReflectionTestUtils.setField(collector, "deadlineMillis", 50L);
-        StatusRuntimeException failure = assertThrows(StatusRuntimeException.class,
-                () -> collector.collect(7, 9, ActionTypeProto.ACTION_VIEW));
-        assertEquals(Status.Code.DEADLINE_EXCEEDED, failure.getStatus().getCode());
+        assertFalse(collector.collect(7, 9, ActionType.VIEW));
+    }
+
+    @Test
+    void failedRatingsBatchDoesNotExposePartialScores() {
+        endpoint.fail = true;
+        assertEquals(Optional.empty(), analyzer.ratings(List.of(1L, 2L)));
+    }
+
+    @Test
+    void failedSimilarEventsStreamDoesNotExposePartialResults() {
+        endpoint.fail = true;
+        assertEquals(Optional.empty(), analyzer.similarEvents(1, 7, 2));
     }
 
     private static RecommendedEventProto event(long id, double score) {
@@ -171,7 +179,11 @@ class GrpcClientsTest {
         public void getSimilarEvents(SimilarEventsRequestProto request, StreamObserver<RecommendedEventProto> response) {
             similar = request;
             response.onNext(event(42, .75));
-            response.onCompleted();
+            if (fail) {
+                response.onError(Status.UNAVAILABLE.asRuntimeException());
+            } else {
+                response.onCompleted();
+            }
         }
 
         @Override
@@ -180,7 +192,11 @@ class GrpcClientsTest {
             countBatches.add(request);
             deadlines.add(io.grpc.Context.current().getDeadline().timeRemaining(TimeUnit.NANOSECONDS));
             request.getEventIdList().forEach(id -> response.onNext(event(id, .5)));
-            response.onCompleted();
+            if (fail) {
+                response.onError(Status.UNAVAILABLE.asRuntimeException());
+            } else {
+                response.onCompleted();
+            }
         }
     }
 }

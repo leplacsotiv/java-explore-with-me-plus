@@ -1,9 +1,9 @@
 package ru.practicum.ewm.stats.analyzer;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -27,8 +27,12 @@ class AnalyzerKafkaListenerTest {
     private AnalyzerRepository repository;
     @Mock
     private Acknowledgment acknowledgment;
-    @InjectMocks
     private AnalyzerKafkaListener listener;
+
+    @BeforeEach
+    void setUp() {
+        listener = new AnalyzerKafkaListener(new AnalyzerIngestionService(repository));
+    }
 
     @Test
     void actionAcknowledgmentFollowsSuccessfulPersistence() {
@@ -49,6 +53,16 @@ class AnalyzerKafkaListenerTest {
     }
 
     @Test
+    void invalidActionNeverReachesRepositoryOrAcknowledgesOffset() {
+        var record = actionRecord();
+        record.value().setUserId(0L);
+
+        assertThrows(IllegalArgumentException.class, () -> listener.onAction(record, acknowledgment));
+
+        verifyNoInteractions(repository, acknowledgment);
+    }
+
+    @Test
     void similarityUsesSourceOffsetHeaderRatherThanSimilarityTopicOffset() {
         var record = similarityRecord();
         record.headers().add(KafkaTopics.SOURCE_OFFSET_HEADER, ByteBuffer.allocate(8).putLong(300L).array());
@@ -58,6 +72,29 @@ class AnalyzerKafkaListenerTest {
         var order = inOrder(repository, acknowledgment);
         order.verify(repository).saveSimilarity(1L, 2L, .8, Instant.EPOCH, 300L);
         order.verify(acknowledgment).acknowledge();
+    }
+
+    @Test
+    void invalidSimilarityNeverReachesRepositoryOrAcknowledgesOffset() {
+        var record = similarityRecord();
+        record.headers().add(KafkaTopics.SOURCE_OFFSET_HEADER, ByteBuffer.allocate(8).putLong(300L).array());
+        record.value().setScore(Double.NaN);
+
+        assertThrows(IllegalArgumentException.class, () -> listener.onSimilarity(record, acknowledgment));
+
+        verifyNoInteractions(repository, acknowledgment);
+    }
+
+    @Test
+    void similarityPersistenceFailureDoesNotCommitKafkaOffset() {
+        var record = similarityRecord();
+        record.headers().add(KafkaTopics.SOURCE_OFFSET_HEADER, ByteBuffer.allocate(8).putLong(300L).array());
+        doThrow(new DataAccessResourceFailureException("database offline"))
+                .when(repository).saveSimilarity(1L, 2L, .8, Instant.EPOCH, 300L);
+
+        assertThrows(DataAccessResourceFailureException.class, () -> listener.onSimilarity(record, acknowledgment));
+
+        verifyNoInteractions(acknowledgment);
     }
 
     @Test

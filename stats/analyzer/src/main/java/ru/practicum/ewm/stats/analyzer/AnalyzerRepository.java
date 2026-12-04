@@ -21,11 +21,6 @@ public class AnalyzerRepository {
 
     @Transactional
     public void saveInteraction(long userId, long eventId, double weight, Instant timestamp) {
-        requirePositive(userId);
-        requirePositive(eventId);
-        if (!Double.isFinite(weight) || weight <= 0 || weight > 1 || timestamp == null) {
-            throw new IllegalArgumentException("Invalid interaction weight or timestamp");
-        }
         jdbc.update("""
                 INSERT INTO user_interactions (user_id, event_id, weight, last_interaction)
                 VALUES (:user, :event, :weight, :timestamp)
@@ -38,11 +33,6 @@ public class AnalyzerRepository {
 
     @Transactional
     public void saveSimilarity(long eventA, long eventB, double score, Instant timestamp, long sourceOffset) {
-        requirePositive(eventA);
-        if (eventA >= eventB || !Double.isFinite(score) || score < 0 || score > 1
-                || timestamp == null || sourceOffset < 0) {
-            throw new IllegalArgumentException("Invalid canonical similarity or source offset");
-        }
         jdbc.update("""
                 INSERT INTO event_similarities (event_a, event_b, score, action_timestamp, source_offset)
                 VALUES (:a, :b, :score, :timestamp, :offset)
@@ -111,11 +101,5 @@ public class AnalyzerRepository {
                     ratings.put(rs.getLong("event_id"), rs.getDouble("rating"));
                 });
         return ratings;
-    }
-
-    static void requirePositive(long id) {
-        if (id <= 0) {
-            throw new IllegalArgumentException("Identifiers must be positive");
-        }
     }
 }

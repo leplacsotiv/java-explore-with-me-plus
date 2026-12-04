@@ -7,35 +7,29 @@ import org.springframework.kafka.support.Acknowledgment;
 import org.springframework.stereotype.Component;
 import ru.practicum.ewm.stats.avro.EventSimilarityAvro;
 import ru.practicum.ewm.stats.avro.UserActionAvro;
-import ru.practicum.stats.common.ActionWeights;
 import ru.practicum.stats.common.KafkaTopics;
 
 import java.nio.ByteBuffer;
 
 @Component
 public class AnalyzerKafkaListener {
-    private final AnalyzerRepository repository;
+    private final AnalyzerIngestionService ingestionService;
 
-    public AnalyzerKafkaListener(AnalyzerRepository repository) {
-        this.repository = repository;
+    public AnalyzerKafkaListener(AnalyzerIngestionService ingestionService) {
+        this.ingestionService = ingestionService;
     }
 
-    @KafkaListener(id = "analyzer-actions", topics = KafkaTopics.USER_ACTIONS,
+    @KafkaListener(id = "analyzer-actions", topics = "${analyzer.kafka.actions-topic}",
             groupId = "${analyzer.kafka.actions-group:analyzer-actions}",
             containerFactory = "actionsKafkaListenerFactory")
     public void onAction(ConsumerRecord<Long, UserActionAvro> record, Acknowledgment acknowledgment) {
         requireSinglePartition(record.partition());
-        UserActionAvro action = record.value();
-        if (action == null) {
-            throw new IllegalArgumentException("Action tombstones are not supported");
-        }
-        repository.saveInteraction(action.getUserId(), action.getEventId(),
-                ActionWeights.weight(action.getActionType()), action.getTimestamp());
-        // The repository proxy has committed its DB transaction before this offset commit.
+        ingestionService.saveAction(record.value());
+        // The service returns after the repository proxy commits its DB transaction.
         acknowledgment.acknowledge();
     }
 
-    @KafkaListener(id = "analyzer-similarity", topics = KafkaTopics.EVENT_SIMILARITY,
+    @KafkaListener(id = "analyzer-similarity", topics = "${analyzer.kafka.similarity-topic}",
             groupId = "${analyzer.kafka.similarity-group:analyzer-similarity}",
             containerFactory = "similarityKafkaListenerFactory")
     public void onSimilarity(ConsumerRecord<String, EventSimilarityAvro> record, Acknowledgment acknowledgment) {
@@ -44,12 +38,7 @@ public class AnalyzerKafkaListener {
         if (version == null || version.value() == null || version.value().length != Long.BYTES) {
             throw new IllegalArgumentException("Similarity requires a source-offset header with eight bytes");
         }
-        EventSimilarityAvro similarity = record.value();
-        if (similarity == null) {
-            throw new IllegalArgumentException("Similarity tombstones are not supported");
-        }
-        repository.saveSimilarity(similarity.getEventA(), similarity.getEventB(), similarity.getScore(),
-                similarity.getTimestamp(), ByteBuffer.wrap(version.value()).getLong());
+        ingestionService.saveSimilarity(record.value(), ByteBuffer.wrap(version.value()).getLong());
         acknowledgment.acknowledge();
     }
 

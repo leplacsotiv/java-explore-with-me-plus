@@ -13,6 +13,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -38,14 +39,14 @@ public class RecommendationService {
     }
 
     public List<Recommendation> recommendations(long userId, int maxResults) {
-        AnalyzerRepository.requirePositive(userId);
+        AnalyzerValidation.requirePositive(userId);
         validateLimit(maxResults);
         List<Interaction> history = repository.findHistory(userId);
         if (history.isEmpty()) {
             return List.of();
         }
-        Map<Long, Double> weights = new HashMap<>();
-        history.forEach(interaction -> weights.put(interaction.eventId(), interaction.weight()));
+        Map<Long, Double> weights = history.stream()
+                .collect(Collectors.toMap(Interaction::eventId, Interaction::weight));
         Set<Long> recent = new HashSet<>(history.stream().limit(recentHistoryLimit).map(Interaction::eventId).toList());
         Map<Long, Double> candidateScores = new HashMap<>();
         for (Similarity similarity : repository.findSimilarities(recent)) {
@@ -91,8 +92,8 @@ public class RecommendationService {
     }
 
     public List<Recommendation> similarEvents(long eventId, long userId, int maxResults) {
-        AnalyzerRepository.requirePositive(eventId);
-        AnalyzerRepository.requirePositive(userId);
+        AnalyzerValidation.requirePositive(eventId);
+        AnalyzerValidation.requirePositive(userId);
         validateLimit(maxResults);
         return repository.findUnseenSimilar(eventId, userId, maxResults);
     }
@@ -101,7 +102,7 @@ public class RecommendationService {
         if (events.size() > maxResultsLimit) {
             throw new IllegalArgumentException("Too many event identifiers");
         }
-        events.forEach(AnalyzerRepository::requirePositive);
+        events.forEach(AnalyzerValidation::requirePositive);
         List<Long> unique = events.stream().distinct().sorted().toList();
         Map<Long, Double> ratings = repository.findRatings(unique);
         return unique.stream().map(id -> new Recommendation(id, ratings.getOrDefault(id, 0.0))).toList();

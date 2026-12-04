@@ -1,5 +1,6 @@
 package ru.practicum.stats.aggregator;
 
+import lombok.RequiredArgsConstructor;
 import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
@@ -20,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** Keeps the prepared output until both its publication and the input offset commit succeed. */
+@RequiredArgsConstructor
 public class AggregationProcessor {
     private final SimilarityCalculator calculator;
     private final Consumer<Long, UserActionAvro> input;
@@ -27,15 +29,6 @@ public class AggregationProcessor {
     private final String outputTopic;
     private final Duration sendTimeout;
     private PendingBatch pending;
-
-    public AggregationProcessor(SimilarityCalculator calculator, Consumer<Long, UserActionAvro> input,
-                                Producer<String, EventSimilarityAvro> output, String outputTopic, Duration sendTimeout) {
-        this.calculator = calculator;
-        this.input = input;
-        this.output = output;
-        this.outputTopic = outputTopic;
-        this.sendTimeout = sendTimeout;
-    }
 
     public void process(ConsumerRecord<Long, UserActionAvro> record)
             throws InterruptedException, ExecutionException, TimeoutException {

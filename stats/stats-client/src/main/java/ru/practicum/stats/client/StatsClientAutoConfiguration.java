@@ -9,12 +9,12 @@ public class StatsClientAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public CollectorClient collectorClient() {
-        return new CollectorClient();
+        return new GrpcCollectorClient();
     }
 
     @Bean
     @ConditionalOnMissingBean
     public AnalyzerClient analyzerClient() {
-        return new AnalyzerClient();
+        return new GrpcAnalyzerClient();
     }
 }

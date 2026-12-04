@@ -1,7 +1,6 @@
 package ru.practicum.gateway.event.service;
 
 import feign.FeignException;
-import io.grpc.StatusRuntimeException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -19,8 +18,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import ru.practicum.ewm.stats.proto.ActionTypeProto;
-import ru.practicum.ewm.stats.proto.RecommendedEventProto;
+import ru.practicum.stats.client.ActionType;
+import ru.practicum.stats.client.ScoredEvent;
 import ru.practicum.gateway.event.client.RequestServiceClient;
 import ru.practicum.gateway.event.client.UserDirectory;
 import ru.practicum.gateway.event.dto.EventFullDto;
@@ -141,10 +140,8 @@ public class PublicEventService {
     public EventFullDto getEvent(long eventId, long userId) {
         Event event = publishedEvent(eventId);
         userDirectory.getUser(userId);
-        try {
-            collectorClient.collect(userId, eventId, ActionTypeProto.ACTION_VIEW);
-        } catch (StatusRuntimeException exception) {
-            log.warn("Unable to collect VIEW for user {} and event {}: {}", userId, eventId, exception.getStatus());
+        if (!collectorClient.collect(userId, eventId, ActionType.VIEW)) {
+            log.warn("Unable to collect VIEW for user {} and event {}", userId, eventId);
         }
         double rating = ratingService.load(List.of(eventId)).getOrDefault(eventId, 0.0);
         return toFullDto(event, rating, requestCountService.load(List.of(eventId), false));
@@ -152,13 +149,9 @@ public class PublicEventService {
 
     public List<EventShortDto> getRecommendations(long userId, int maxResults) {
         userDirectory.getUser(userId);
-        List<RecommendedEventProto> recommendations;
-        try {
-            recommendations = analyzerClient.recommendations(userId, maxResults);
-        } catch (StatusRuntimeException exception) {
-            throw new ServiceUnavailableException("Recommendations service is unavailable", exception);
-        }
-        List<Long> ids = recommendations.stream().map(RecommendedEventProto::getEventId).distinct().toList();
+        List<ScoredEvent> recommendations = analyzerClient.recommendations(userId, maxResults)
+                .orElseThrow(() -> new ServiceUnavailableException("Recommendations service is unavailable"));
+        List<Long> ids = recommendations.stream().map(ScoredEvent::eventId).distinct().toList();
         if (ids.isEmpty()) {
             return List.of();
         }
@@ -189,10 +182,8 @@ public class PublicEventService {
         if (!attended) {
             throw new BadRequestException("Only attended events can be liked");
         }
-        try {
-            collectorClient.collect(userId, eventId, ActionTypeProto.ACTION_LIKE);
-        } catch (StatusRuntimeException exception) {
-            throw new ServiceUnavailableException("Unable to record event like", exception);
+        if (!collectorClient.collect(userId, eventId, ActionType.LIKE)) {
+            throw new ServiceUnavailableException("Unable to record event like");
         }
     }
 

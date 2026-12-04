@@ -42,7 +42,7 @@ Collector и Analyzer отдельно запускают gRPC-серверы с
 | `stats/collector` | Приём действий по gRPC, проверка и публикация в Kafka; собственной БД нет |
 | `stats/aggregator` | Инкрементальное сходство событий; состояние в памяти восстанавливается из Kafka |
 | `stats/analyzer` | История максимальных весов и сходство: `user_interactions`, `event_similarities`; рейтинги и рекомендации |
-| `stats/stats-client` | gRPC-клиенты `CollectorClient` и `AnalyzerClient`, discovery и deadlines |
+| `stats/stats-client` | Интерфейсы `CollectorClient` и `AnalyzerClient`, их gRPC-адаптеры, discovery и deadlines |
 | `stats/stats-proto`, `stats/stats-avro`, `stats/stats-common` | Схемы, сгенерированные типы, веса действий, Kafka-контракты и сериализация |
 | `core/service-contracts` | Неизменяемые HTTP DTO `UserSummary`, `EventParticipation`; без JPA и бизнес-логики |
 | `infra/*` | Eureka, Config Server, Spring Cloud Gateway |
@@ -80,7 +80,11 @@ Collector и Analyzer отдельно запускают gRPC-серверы с
 | тот же | `GetSimilarEvents(SimilarEventsRequestProto)` | stream `RecommendedEventProto`: сходство невиденных событий |
 | тот же | `GetInteractionsCount(InteractionsCountRequestProto)` | stream `RecommendedEventProto`: суммы максимальных весов |
 
-`CollectorClient` и `AnalyzerClient` используют deadline 2 секунды, настраиваемый через `stats.grpc.deadline-ms`. Blocking streaming-ответ полностью читается внутри этого deadline. Для похожих событий есть gRPC-метод; отдельный REST-маршрут не добавлен.
+Core работает с интерфейсами `CollectorClient` и `AnalyzerClient`, обычными DTO и результатами без типов gRPC. `AnalyzerClient` возвращает `Optional.empty()` при недоступности; пустая коллекция внутри `Optional` означает успешный ответ без данных. `CollectorClient` возвращает `false`, если публикация не подтверждена. Автоконфигурация позволяет заменить gRPC-адаптеры другой реализацией интерфейсов.
+
+`GrpcCollectorClient` и `GrpcAnalyzerClient` используют deadline 2 секунды, настраиваемый через `stats.grpc.deadline-ms`. Blocking streaming-ответ полностью читается внутри этого deadline; при ошибке частичный результат отбрасывается. Для похожих событий есть gRPC-метод; отдельный REST-маршрут не добавлен.
+
+Топики Analyzer задаются свойствами `analyzer.kafka.actions-topic` и `analyzer.kafka.similarity-topic` в Config Server. Проверки входящих данных выполняет `AnalyzerIngestionService` через `AnalyzerValidation`, а репозиторий отвечает за SQL и транзакции. Kafka ACK отправляется после успешного сохранения и завершения транзакции.
 
 Collector преобразует Protobuf в Avro (`ru.practicum.ewm.stats.avro`); Kafka timestamp хранится с точностью до миллисекунд. Ответ об успехе возвращается после подтверждения Kafka, а не после пересчёта рекомендаций. При истечении deadline сообщение всё ещё могло попасть в Kafka: повторный вызов не даёт гарантии отсутствия дублей. В similarity-сообщении поле Avro `timestamp` сохраняет время исходного действия; Kafka timestamp относится к публикации записи. Это позволяет повторно публиковать старую историю без отрицательного Kafka timestamp и без переноса старого времени действия в расчёт retention новой записи.
 
