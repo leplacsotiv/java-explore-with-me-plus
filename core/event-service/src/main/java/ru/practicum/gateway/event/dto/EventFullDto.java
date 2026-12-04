@@ -33,5 +33,5 @@ public class EventFullDto {
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime publishedOn;
     private Long confirmedRequests;
-    private Long views;
+    private double rating;
 }

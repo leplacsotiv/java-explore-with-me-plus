@@ -1,119 +1,196 @@
 # ExploreWithMe
 
-Сервис поиска и публикации событий. Внешние контракты: [API событий](ewm-main-service-spec.json) и [API статистики](ewm-stats-service-spec.json). Все бизнес-запросы, в том числе `POST /hit` и `GET /stats`, проходят через Gateway на порту **8080**.
+Сервис поиска и публикации событий с рекомендательной системой. Действующий внешний контракт — [OpenAPI событий, пользователей и заявок](ewm-main-service-spec.json). HTTP-запросы проходят через Spring Cloud Gateway на порту **8080**. Третий этап заменяет прежнюю статистику обращений: `stats-server`, HTTP-клиент статистики, `/hit`, `/stats` и поле `views` удалены. Вместо них используются действия пользователей, рейтинг и персональные рекомендации.
+
+Приложения написаны на Java 21. Основные технологии: Spring Boot, Spring Cloud, OpenFeign, Resilience4j, PostgreSQL, Kafka, Avro, gRPC и Protobuf.
 
 ## Архитектура
 
 ```mermaid
 flowchart LR
-  Client -->|HTTP :8080| Gateway
-  Gateway -->|lb://event-service| Event
-  Gateway -->|lb://request-service| Request
-  Gateway -->|lb://user-service| User
-  Gateway -->|lb://stats-server| Stats
-  Event -->|Feign: проверка автора| User
-  Event -->|Feign: пакет счётчиков| Request
-  Request -->|Feign: автор и правила события| Event
-  Request -->|Feign: существование пользователя| User
-  Event -->|StatsClient: hit / пакет просмотров| Stats
+  Client[HTTP клиент] -->|:8080| Gateway
+  Gateway -->|lb://event-service| Event[event-service]
+  Gateway -->|lb://request-service| Request[request-service]
+  Gateway -->|lb://user-service| User[user-service]
+  Event -->|Feign: пользователь| User
+  Event -->|Feign: счётчики и участие| Request
+  Request -->|Feign: правила события| Event
+  Request -->|Feign: пользователь| User
+  Event -->|gRPC: VIEW, LIKE| Collector
+  Request -->|gRPC: REGISTER после commit| Collector
+  Collector -->|Avro| Actions[Kafka: stats.user-actions.v1]
+  Actions -->|group: ewm-aggregator-v1| Aggregator
+  Actions -->|group: analyzer-actions| Analyzer
+  Aggregator -->|Avro| Similarity[Kafka: stats.events-similarity.v1]
+  Similarity -->|group: analyzer-similarity| Analyzer
+  Event -->|gRPC: рейтинги и рекомендации| Analyzer
   Event --> EventDB[(events DB)]
   Request --> RequestDB[(requests DB)]
   User --> UserDB[(users DB)]
-  Stats --> StatsDB[(stats DB)]
+  Analyzer --> AnalyzerDB[(analyzer DB)]
 ```
 
-Все приложения регистрируются в Eureka; клиенты сначала находят Config Server через Eureka и загружают обязательную конфигурацию. `gateway-server` слушает 8080, Eureka — 8761. Остальные приложения получают свободные порты ОС (`server.port=0`). Config Server читает файлы из `infra/config-repo/{core,stats,gateway}`. В Compose прикладные сервисы и базы не публикуют порты на хост; Eureka доступна только на loopback.
+Приложения регистрируются в Eureka; конфигурацию получают из Config Server, предварительно обнаруженного через Eureka. Конфигурационные файлы находятся в `infra/config-repo/{core,stats,gateway}`. Gateway слушает 8080, Eureka — 8761, остальные HTTP-приложения используют `server.port=0`.
 
-| Модуль | Ответственность и собственные таблицы |
+Collector и Analyzer отдельно запускают gRPC-серверы с `grpc.server.port=0`. Интеграция gRPC starter с Eureka публикует фактический gRPC-порт в metadata **`gRPC_port`**. Клиенты используют `discovery:///collector` и `discovery:///analyzer`, а не HTTP-порт из регистрации приложения. Внутри Compose gRPC работает в режиме plaintext; это не конфигурация для открытой сети.
+
+| Модуль | Ответственность и данные |
 | --- | --- |
 | `core/event-service` | События, категории, подборки: `events`, `categories`, `compilations`, `compilation_events` |
-| `core/request-service` | Заявки и модерация участия: `participation_requests`, `event_request_locks` |
-| `core/user-service` | Администрирование: `users` |
-| `stats/stats-server` | Хранение обращений и агрегация просмотров |
-| `core/service-contracts` | Только два неизменяемых HTTP DTO: `UserSummary`, `EventParticipation`; без Spring, JPA и бизнес-логики |
+| `core/request-service` | Заявки и модерация: `participation_requests`, `event_request_locks` |
+| `core/user-service` | Пользователи: `users` |
+| `stats/collector` | Приём действий по gRPC, проверка и публикация в Kafka; собственной БД нет |
+| `stats/aggregator` | Инкрементальное сходство событий; состояние в памяти восстанавливается из Kafka |
+| `stats/analyzer` | История максимальных весов и сходство: `user_interactions`, `event_similarities`; рейтинги и рекомендации |
+| `stats/stats-client` | Интерфейсы `CollectorClient` и `AnalyzerClient`, их gRPC-адаптеры, discovery и deadlines |
+| `stats/stats-proto`, `stats/stats-avro`, `stats/stats-common` | Схемы, сгенерированные типы, веса действий, Kafka-контракты и сериализация |
+| `core/service-contracts` | Неизменяемые HTTP DTO `UserSummary`, `EventParticipation`; без JPA и бизнес-логики |
 | `infra/*` | Eureka, Config Server, Spring Cloud Gateway |
 
-Категории и подборки принадлежат событиям и сохраняют локальные JPA-связи. В `events` автор представлен `initiator_id` и снимком имени; в заявках — только `event_id` и `requester_id`. Доступа к чужим таблицам нет. Для простоты изоляции Compose поднимает отдельный PostgreSQL 16.1 для каждой базы. Работающей дополнительной функции рейтинга в исходном проекте не было: таблица `event_ratings` была неиспользуемой заготовкой, сервис рейтингов не создавался.
+У каждого доменного сервиса своя БД. Категории и подборки сохраняют локальные JPA-связи с событиями. Автор события — `initiator_id` и снимок имени; заявка содержит только `event_id` и `requester_id`. Analyzer хранит свои идентификаторы без внешних ключей в базы core. Ни один сервис не читает чужие таблицы.
 
-Промежуточный модульный монолит зафиксирован отдельным коммитом `e6150d4`. В нём временная общая модель позволила разорвать циклические Maven-зависимости без одновременного изменения поведения. В итоговой версии `main-service`, временный `domain-model` и прежний servlet `explore-gateway` удалены; сценарии тестов старого шлюза перенесены к действующим контроллерам.
+## Внешний API и сигналы
 
-## Маршруты и внутренние контракты
+| Запрос | Поведение |
+| --- | --- |
+| `GET /events` | Опубликованные события, фильтры, `EVENT_DATE` или `RATING`; просмотр списка не создаёт VIEW |
+| `GET /events/{id}` | Положительный `X-EWM-USER-ID`, проверка существования пользователя, затем VIEW для опубликованного события |
+| `POST /users/{userId}/requests?eventId=...` | Создание заявки; REGISTER отправляется только после успешного коммита, в том числе для заявки PENDING |
+| `PUT /events/{eventId}/like` | Положительный `X-EWM-USER-ID`; проверка посещения, отправка LIKE; успешный ответ 200 без тела |
+| `GET /events/recommendations?maxResults=10` | Положительный `X-EWM-USER-ID`; список `EventShortDto` в порядке Analyzer; `maxResults` от 1 до 1000 |
 
-Gateway направляет `/admin/users/**` в user-service, `/users/{id}/requests/**` и `/users/{id}/events/{eventId}/requests` — в request-service, остальные пути событий/категорий/подборок — в event-service. Маршрут заявок расположен перед маршрутом событий. `/hit` допускает POST, `/stats` — GET. Префикс `/internal` через Gateway не маршрутизируется.
+`X-EWM-USER-ID` — учебный способ передать идентификатор, а не механизм аутентификации. Несуществующий пользователь возвращает 404; недоступность обязательной проверки — 503. Неопубликованное или отсутствующее событие не создаёт VIEW.
 
-| Сервис | Внутренний endpoint | Назначение |
+**Критерий посещения для LIKE:** заявка пользователя имеет статус `CONFIRMED`, и `eventDate` уже наступила. Это явное допущение: модель не содержит отметки входа, факта посещения или времени окончания. Просмотр страницы, PENDING, REJECTED и CANCELED права на лайк не дают. Непосещение возвращает 400; невозможность проверить заявку или записать лайк — 503. Повторный лайк может создать повторное сообщение, но максимальный вес взаимодействия не увеличится сверх 1.0.
+
+В `EventFullDto` и `EventShortDto` поле **`rating` имеет тип double**. Это сумма максимальных весов взаимодействий пользователей, полученная через `GetInteractionsCount`, а не число сырых сообщений и не предсказанная персональная оценка. Один пользователь с VIEW, REGISTER и LIKE даёт рейтингу 1.0, а не 2.2. Значение обновляется асинхронно: ответ на VIEW или LIKE не означает, что Analyzer уже обработал сообщение.
+
+Рекомендации исключают события, с которыми пользователь взаимодействовал. Event-service дополнительно удаляет из результата отсутствующие и неопубликованные события, сохраняя ранжирование; поэтому ответ может быть короче `maxResults`. Отображаемый `rating` берётся отдельно от персонального prediction. Пользователь без истории получает пустой список; ошибка Analyzer возвращает 503 и не маскируется под cold start.
+
+Рейтинги и подтверждённые заявки обогащают списки пакетно, без сетевого вызова на каждую строку. События всех подборок страницы объединяются перед обогащением. Пакеты рейтингов ограничиваются размером 1000 ID. Созданное событие имеет начальный рейтинг 0.
+
+## gRPC, Protobuf и Kafka
+
+Контракты находятся в [stats-proto](stats/stats-proto/src/main/protobuf). Java-типы генерируются в пакет `ru.practicum.ewm.stats.proto`.
+
+| gRPC-сервис | Метод | Ответ |
 | --- | --- | --- |
-| user | `GET /internal/users/{userId}` | Проверка существования, ID и имя |
-| event | `GET /internal/events/{eventId}` | ID автора, состояние, лимит, модерация; только локальное чтение, без обратного запроса в request |
-| request | `GET /internal/requests/counts?eventIds=1,2` | Пакет подтверждённых заявок, отсутствующий ключ означает 0 |
+| `stats.service.collector.UserActionController` | `CollectUserAction(UserActionProto)` | unary `google.protobuf.Empty` |
+| `stats.service.dashboard.RecommendationsController` | `GetRecommendationsForUser(UserPredictionsRequestProto)` | stream `RecommendedEventProto`: предсказанные оценки |
+| тот же | `GetSimilarEvents(SimilarEventsRequestProto)` | stream `RecommendedEventProto`: сходство невиденных событий |
+| тот же | `GetInteractionsCount(InteractionsCountRequestProto)` | stream `RecommendedEventProto`: суммы максимальных весов |
+
+Core работает с интерфейсами `CollectorClient` и `AnalyzerClient`, обычными DTO и результатами без типов gRPC. `AnalyzerClient` возвращает `Optional.empty()` при недоступности; пустая коллекция внутри `Optional` означает успешный ответ без данных. `CollectorClient` возвращает `false`, если публикация не подтверждена. Автоконфигурация позволяет заменить gRPC-адаптеры другой реализацией интерфейсов.
+
+`GrpcCollectorClient` и `GrpcAnalyzerClient` используют deadline 2 секунды, настраиваемый через `stats.grpc.deadline-ms`. Blocking streaming-ответ полностью читается внутри этого deadline; при ошибке частичный результат отбрасывается. Для похожих событий есть gRPC-метод; отдельный REST-маршрут не добавлен.
+
+Топики Analyzer задаются свойствами `analyzer.kafka.actions-topic` и `analyzer.kafka.similarity-topic` в Config Server. Проверки входящих данных выполняет `AnalyzerIngestionService` через `AnalyzerValidation`, а репозиторий отвечает за SQL и транзакции. Kafka ACK отправляется после успешного сохранения и завершения транзакции.
+
+Collector преобразует Protobuf в Avro (`ru.practicum.ewm.stats.avro`); Kafka timestamp хранится с точностью до миллисекунд. Ответ об успехе возвращается после подтверждения Kafka, а не после пересчёта рекомендаций. При истечении deadline сообщение всё ещё могло попасть в Kafka: повторный вызов не даёт гарантии отсутствия дублей. В similarity-сообщении поле Avro `timestamp` сохраняет время исходного действия; Kafka timestamp относится к публикации записи. Это позволяет повторно публиковать старую историю без отрицательного Kafka timestamp и без переноса старого времени действия в расчёт retention новой записи.
+
+| Топик | Ключ | Потребители |
+| --- | --- | --- |
+| `stats.user-actions.v1` | `eventId`, Long | Aggregator (`ewm-aggregator-v1`) и Analyzer (`analyzer-actions`) |
+| `stats.events-similarity.v1` | строка `eventA:eventB`, где `eventA < eventB` | Analyzer (`analyzer-similarity`) |
+
+У Aggregator и Analyzer разные consumer groups: оба получают полную последовательность действий независимо. Учебная конфигурация использует по одной партиции и replication factor 1. Наращивать число партиций без изменения алгоритма и протокола восстановления нельзя.
+
+Веса централизованы в `ActionWeights`: VIEW = 0.4, REGISTER = 0.8, LIKE = 1.0. Для каждой пары пользователь–событие сохраняется максимум. Aggregator вычисляет:
+
+```text
+similarity(A, B) = sum_u min(weight(u, A), weight(u, B)) / sqrt(S_A * S_B)
+S_A = sum_u weight(u, A)
+prediction = sum(similarity * userWeight) / sum(similarity)
+```
+
+При изменении `S_A` пересчитываются затронутые сходства даже без изменения их числителя. Analyzer использует недавние взаимодействия для выбора кандидатов, ближайших известных соседей для prediction и устойчивый порядок по ID при равных оценках.
+
+Aggregator при назначении партиции очищает память и перечитывает действия с offset 0. У action-топика отключено удаление по времени и объёму (`retention.ms=-1`, `retention.bytes=-1`); диск при этом не бесконечен. Если начало журнала уже не 0, восстановление останавливается с ошибкой. Сходства могут публиковаться повторно при replay. Заголовок с offset исходного действия позволяет Analyzer не заменить новую запись старым пересчётом.
+
+Aggregator подтверждает входной offset после публикации всей подготовленной пачки сходств. При сбое публикации сохраняет пачку для повтора. Analyzer подтверждает offset после транзакции своей БД. Максимумы весов и уникальность пар делают повторную доставку безопасной для вычислений. Общей транзакции Kafka + PostgreSQL и end-to-end exactly-once здесь нет. Ошибка данных или БД останавливает соответствующий consumer Analyzer, а не пропускает сообщение; состояние отражается в health.
+
+## Внутренние HTTP-контракты
+
+Gateway направляет `/admin/users/**` в user-service, `/users/{id}/requests/**` и `/users/{id}/events/{eventId}/requests` — в request-service, остальные пути событий/категорий/подборок — в event-service. Маршрут заявок расположен перед маршрутом событий. `/internal` через Gateway не маршрутизируется; старых маршрутов `/hit` и `/stats` нет.
+
+| Сервис | Endpoint | Назначение |
+| --- | --- | --- |
+| user | `GET /internal/users/{userId}` | Существование пользователя, ID и имя |
+| event | `GET /internal/events/{eventId}` | Автор, состояние, лимит и модерация; только локальное чтение |
+| request | `GET /internal/requests/counts?eventIds=1,2` | Пакет подтверждённых заявок; отсутствующий ключ означает 0 |
+| request | `GET /internal/requests/attended?userId=1&eventId=2` | Boolean: есть ли CONFIRMED; дату проверяет event-service |
 | request | `DELETE /internal/requests/by-events?eventIds=1,2` | Идемпотентная очистка заявок событий |
 | request | `DELETE /internal/requests/by-user/{userId}` | Идемпотентная очистка заявок пользователя |
-| event | `DELETE /internal/events/by-initiator/{userId}` | Сначала очистка заявок событий через request, затем локальное удаление событий |
+| event | `DELETE /internal/events/by-initiator/{userId}` | Сначала очистка заявок через request, затем удаление событий |
 
-Feign использует имена сервисов, а не фиксированные URL. `StatsClient` сохраняет discovery из первого этапа. Для одного списка событий выполняется один пакетный запрос счётчиков и один запрос статистики; запросов пользователя на каждый элемент нет. События всех подборок страницы объединяются перед обогащением. Unit-тесты проверяют количество вызовов и наборы ID.
+Feign использует имена сервисов. Connect timeout — 1 с, read timeout — 2 с; автоматических повторов записи нет. Счётчики заявок защищены Resilience4j Circuit Breaker: окно 10 вызовов, минимум 5, порог ошибок 50%, пауза 10 с, два пробных вызова.
 
-## Транзакции и отказы
+## Транзакции, отказы и ограничения
 
-Каждый `@Transactional` охватывает только одну базу. Сервис заявок сериализует изменения одного события через собственную строку `event_request_locks`: `INSERT ... ON CONFLICT DO NOTHING`, затем `SELECT ... FOR UPDATE`. Проверка количества мест и запись заявки выполняются под этой блокировкой; она работает и при нескольких экземплярах request-service. Уникальный индекс `(event_id, requester_id)` остаётся последней защитой от дублей. Все ID и статусы при модерации проверяются до изменений.
+Каждый `@Transactional` охватывает одну БД. Request-service сериализует изменения одного события через строку `event_request_locks`: `INSERT ... ON CONFLICT DO NOTHING`, затем `SELECT ... FOR UPDATE`. Под блокировкой проверяются места и сохраняется заявка; это работает между экземплярами request-service. Уникальность `(event_id, requester_id)` дополнительно защищает от дублей. При модерации все ID и статусы проверяются до изменений.
 
-Удаление пользователя выполняется последовательно: его заявки → события автора и их заявки → пользователь. Удалённое соседним сервисом не откатывается при последующей ошибке; повторный DELETE повторяет идемпотентную очистку. Нет распределённой транзакции, tombstone или outbox. При конкурентном удалении и создании возможна гонка между проверкой удалённого объекта и локальной записью. HTTP-снимок правил события также не защищает от параллельного изменения лимита в другой базе. Эти ограничения требуют отдельного протокола жизненного цикла при расширении системы.
+REGISTER отправляется обработчиком `@TransactionalEventListener(AFTER_COMMIT)`. При rollback или ошибке коммита действие не отправляется. Ошибка Collector после коммита логируется, но не превращает сохранённую заявку в неуспешный HTTP-запрос. Outbox и фоновой повторной отправки нет: остановка процесса между коммитом и отправкой либо отказ Collector могут потерять сигнал. VIEW также отправляется по принципу best effort. Для LIKE ошибка не скрывается.
 
-| Недоступность | Поведение через Gateway |
+| Недоступность | Поведение |
 | --- | --- |
-| stats-server | Публичные события доступны; `views=0`, неуспешный hit не сохраняется и не повторяется |
-| request-service | Обычное чтение событий/подборок доступно с `confirmedRequests=0`; `onlyAvailable=true` возвращает 503, если требуется получить счётчики |
-| user-service | Публичное чтение использует сохранённое имя автора; создание/изменение личного события и операции заявок, требующие пользователя, возвращают 503 |
-| Только event-service из прикладных сервисов | Чтение событий, категорий, подборок и управление категориями работает; создание события без проверки пользователя запрещено |
-| Нет Config Server при старте | Прикладное приложение не запускается с неполной конфигурацией |
+| Analyzer | Чтение событий/подборок остаётся доступным с `rating=0`; персональные рекомендации возвращают 503 |
+| Collector или Kafka | VIEW не мешает чтению; REGISTER после коммита может потеряться; LIKE возвращает 503, если Collector не подтвердил запись |
+| request-service | Обычное чтение с `confirmedRequests=0`; `onlyAvailable=true` возвращает 503 при необходимости счётчиков; проверка права на LIKE — 503 |
+| user-service | Списки событий и подборок читаются по снимку автора; карточка с VIEW, рекомендации, LIKE и обязательные пользовательские операции — 503 |
+| Config Server при старте | Сервис не запускается с неполной обязательной конфигурацией |
 
-Для сценария «только event-service» Gateway, Eureka, Config Server и база событий остаются запущены. Прямые маршруты к выключенным приложениям возвращают 5xx; точный статус зависит от наличия устаревшего адреса в кэше discovery. Внутренние обязательные Feign-вызовы преобразуются в 503, а реальное отсутствие объекта — в 404.
+Публичные списки, категории и подборки могут работать с одним event-service из прикладных сервисов, если запущены Gateway, Eureka, Config Server и база событий. Нули при деградации не доказывают отсутствие взаимодействий или заявок; внешний DTO не содержит отдельного признака деградации. Прямые маршруты к выключенному сервису могут вернуть разные 5xx в зависимости от кэша discovery.
 
-Feign: connect timeout 1 с, read timeout 2 с, автоматических повторов записи нет. Счётчики заявок защищены Resilience4j Circuit Breaker: окно 10 вызовов, минимум 5, порог ошибок 50%, пауза 10 с, 2 пробных вызова. При обычном чтении fallback равен 0; при фильтрации доступности — 503. Статистика использует ограниченные тайм-ауты StatsClient (2/3 с). Нули при деградации не гарантируют действительное отсутствие просмотров или заявок; существующий внешний DTO не имеет признака устаревания.
+Удаление пользователя выполняется последовательно: его заявки → события автора и их заявки → пользователь. Удалённое другим сервисом не откатывается при последующей ошибке; повторный DELETE повторяет идемпотентную очистку. Нет распределённой транзакции и tombstone. При конкурентном удалении/создании возможна гонка между проверкой удалённого объекта и локальной записью. Снимок правил события не защищает от параллельного изменения лимита в другой БД. Имя автора не обновляется автоматически; API переименования сейчас отсутствует.
 
-`onlyAvailable` и сортировка `VIEWS` требуют загрузить кандидатов, затем применить удалённый фильтр/порядок и только потом пагинацию. Это сохраняет смысл API, но ограничивает масштабирование; при больших объёмах нужен локальный read model или отдельный индекс. Снимок имени автора не обновляется автоматически; API переименования пользователя сейчас отсутствует.
+История Analyzer не удаляется каскадно при удалении доменных объектов. Event-service фильтрует отсутствующие события из рекомендаций; полноценное удаление персональных данных потребует отдельного межсервисного протокола. `onlyAvailable` и сортировка `RATING` загружают кандидатов, применяют удалённые данные, затем пагинацию. Это корректно для учебного объёма, но требует локальной модели чтения или индекса для больших наборов. Один Kafka-брокер, одна партиция и полный replay Aggregator ограничивают отказоустойчивость и масштабирование.
 
 ## Сборка и запуск
 
-Нужны JDK 21, Maven, Docker и Docker Compose v2. Команды выполняются из корня репозитория.
+Нужны JDK 21, Maven, Docker и Docker Compose v2. Выполняйте команды из корня репозитория:
 
 ```sh
 mvn --no-transfer-progress -Pcheck clean verify
-COMPOSE_PROJECT_NAME=ewm-stage2 docker compose up -d --build --wait --wait-timeout 240
+export COMPOSE_PROJECT_NAME=ewm-stage3
+docker compose up -d --build --wait --wait-timeout 240
 ```
 
-`./run-services.sh` выполняет обычную Maven-проверку и запуск Compose. Для Checkstyle и SpotBugs используйте профиль `check`, как в CI. Базы хранятся в отдельных именованных томах. Локальные значения имени пользователя/пароля: `events`, `requests`, `users`, `stats`; до первого старта можно задать `EVENT_DB_PASSWORD`, `REQUEST_DB_PASSWORD`, `USER_DB_PASSWORD`, `STATS_DB_PASSWORD`. Пароли существующей базы меняются в PostgreSQL.
+`run-services.sh` объединяет обычную Maven-проверку и запуск Compose; профиль `check` отдельно включает Checkstyle и SpotBugs. Для учебного Compose JVM ограничены heap 128 MiB, одним активным процессором и Serial GC; healthcheck выполняется раз в 10 секунд, тяжёлая Kafka CLI-проверка — раз в 20 секунд. Это уменьшает конкуренцию девяти JVM за ресурсы небольшой Docker VM; настройки не являются оценкой production-нагрузки. Compose поднимает четыре PostgreSQL 16.1 (`events`, `requests`, `users`, `analyzer`) и Apache Kafka 3.7.2 в KRaft-режиме. `kafka-init-topics` создаёт два обязательных топика до запуска обработчиков.
 
-Новые доменные базы создаются пустыми. Автоматического переноса данных из монолитной `ewm` нет; старые тома не удаляются и не подключаются к новым сервисам. Не используйте `down -v`. Для миграции реальных данных нужен отдельный согласованный экспорт пользователей, событий с именами авторов и заявок. При необходимости существующий том статистики можно явно подключить через `STATS_DB_VOLUME`, предварительно остановив его прежний контейнер.
+На хост опубликованы Gateway :8080 и Eureka на `127.0.0.1:8761`. Базы, gRPC и Kafka остаются в Compose-сети. Kafka рекламирует **`kafka:29092`**, это адрес для контейнеров, не для клиента на хосте. Например, список топиков можно получить так:
 
-Для отладки JAR на хосте сначала запустите Eureka, затем Config Server, затем сервисы и Gateway. Укажите `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` отдельно для каждой JVM. Значения по умолчанию: events на `localhost:6542`, requests на `6543`, users на `6544`, stats на `5432`; Compose эти порты на хост не публикует. Если рабочая директория не корень проекта, Config Server нужен абсолютный `EWM_CONFIG_REPO_PATH`. При проблеме локального SOCKS-прокси pgJDBC можно запустить конкретную JVM с `-Djava.net.useSystemProxies=false -DsocksProxyHost=`; глобальные настройки macOS менять не требуется.
+```sh
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --list
+```
+
+Для запуска JAR вне Compose нужны доступные из JVM адреса БД и брокера. Значения по умолчанию для локальных БД: events :6542, requests :6543, users :6544, analyzer :6545; Compose не публикует эти порты автоматически. Config Server вне корня проекта требует абсолютного `EWM_CONFIG_REPO_PATH`. Настройки каждого сервиса можно переопределять переменными окружения.
+
+Данные находятся в именованных томах. Учебные пароли по умолчанию совпадают с именами БД; перед первым запуском их можно заменить через `EVENT_DB_PASSWORD`, `REQUEST_DB_PASSWORD`, `USER_DB_PASSWORD`, `ANALYZER_DB_PASSWORD`. Изменение переменной не меняет пароль уже созданной БД.
+
+Проект `ewm-stage3` создаёт отдельные тома; существующие тома предыдущего этапа не удаляются и автоматически не мигрируют. Не используйте `down -v`. Старые обращения к `/hit` не содержат необходимых userId и весов, поэтому не преобразуются автоматически в новую историю действий. Для переноса реальных доменных данных нужен отдельный согласованный экспорт и импорт.
 
 ## Проверки
 
-Проверки создают данные и останавливают сервисы; используйте отдельный Compose-проект и свободные порты 8080/8761:
-
 ```sh
-export COMPOSE_PROJECT_NAME=ewm-stage2-verify
-docker compose up -d --build --wait --wait-timeout 240
+# После Maven и запуска отдельного СВЕЖЕГО Compose-проекта:
+export COMPOSE_PROJECT_NAME=ewm-stage3
+scripts/run-practicum-tests.sh collection
+python3 scripts/recommendation-test.py
 python3 scripts/smoke-test.py
+# Нужен newman 6.2.2:
+scripts/run-practicum-tests.sh postman
 python3 scripts/resilience-test.py
 ```
 
-Smoke проверяет Eureka, все конфигурации, маршруты, реальные Feign-вызовы, создание/публикацию события, модерацию, подборку, недоступность internal API снаружи, ровно один hit после одного просмотра и две конкурентные заявки на последнее место. Resilience-тест последовательно останавливает stats, request, user; в `finally` запускает их обратно и проверяет восстановление обязательных операций и статистики. Тест не удаляет тома.
+Smoke предназначен для проверки маршрутов, discovery, основных бизнес-операций и межсервисных вызовов. Recommendation-тест проверяет цепочку действий и рекомендаций. Resilience-тест останавливает зависимости и проверяет деградацию и восстановление. Эти проверки создают данные и временно меняют состояние сервисов; запускайте их в отдельном проверочном окружении. Для одновременного запуска разных Compose-проектов также нужно развести опубликованные порты, одного имени проекта недостаточно.
 
-Исходные коллекции Практикума берутся из `yandex-praktikum/java-explore-with-me-plus`, SHA `6e8adcf54d78446138132c2c96f5aff242d653b9`, каталог `postman`:
+Официальные материалы финального этапа находятся в [репозитории тестов Практикума](https://git.sourcecraft.dev/practicum/tests-java-plus-graduation): коллекция `.github/workflows/stuff/postman/recommendations/ewm-main-service.json` и отдельные проверки рекомендательной системы. `run-practicum-tests.sh` использует финальный набор, а не удалённую HTTP-статистику предыдущего этапа. Полный официальный режим `ANALYZE` не пройден: воспроизведено расхождение его эталонного расчёта с требованием пересчитывать изменившийся знаменатель и различие числа similarity-сообщений. Подробности, фактический запуск и воспроизводимый пример — в [отчёте о совместимости](docs/official-tester-compatibility.md). CI проверяет официальный `COLLECTION`, финальный Postman и независимый сквозной расчёт; это не равнозначно прохождению полного `ANALYZE`. Состав и запуск автоматических проверок описываются в [GitHub Actions workflow](.github/workflows/api-tests.yml); итоговый статус нужно смотреть у конкретного коммита и запуска CI.
 
-```sh
-python3 scripts/prepare-postman.py /path/to/practicum/postman /tmp/ewm-postman
-newman run /tmp/ewm-postman/ewm-main-service.json --delay-request 50
-newman run /tmp/ewm-postman/ewm-stat-service.json --delay-request 50
-```
-
-Подготовка меняет только URL статистики с 9090 на 8080, включая setup-скрипты и структурированные URL. Исходные assertions сохранены. Временный relay не нужен. GitHub Actions выполняет полный Maven reactor с `check`, запуск Compose, smoke, обе коллекции и отказы/восстановление.
-
-Остановить окружение, сохранив данные:
+Остановить окружение с сохранением данных:
 
 ```sh
-COMPOSE_PROJECT_NAME=ewm-stage2-verify docker compose stop
-# Или удалить только контейнеры и сеть, сохранив именованные тома:
-COMPOSE_PROJECT_NAME=ewm-stage2-verify docker compose down
+export COMPOSE_PROJECT_NAME=ewm-stage3
+docker compose stop
+# Либо удалить контейнеры и сеть, сохранив именованные тома:
+docker compose down
 ```

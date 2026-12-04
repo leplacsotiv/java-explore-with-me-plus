@@ -13,7 +13,7 @@ def verify_stack():
     gateway = "http://127.0.0.1:8080"
     eureka = "http://127.0.0.1:8761/eureka"
     apps = {}
-    for name in ("config-server", "stats-server", "event-service", "request-service", "user-service", "gateway-server"):
+    for name in ("config-server", "collector", "aggregator", "analyzer", "event-service", "request-service", "user-service", "gateway-server"):
         instances = request(f"{eureka}/apps/{name.upper()}")["application"]["instance"]
         assert len(instances) == 1, name
         instance = instances[0]
@@ -25,7 +25,7 @@ def verify_stack():
         print(f"Eureka: {name} -> {apps[name]} UP", flush=True)
 
     config = apps["config-server"]
-    for name, port in (("stats-server", 0), ("event-service", 0), ("request-service", 0), ("user-service", 0), ("gateway-server", 8080)):
+    for name, port in (("collector", 0), ("aggregator", 0), ("analyzer", 0), ("event-service", 0), ("request-service", 0), ("user-service", 0), ("gateway-server", 8080)):
         sources = internal_request(f"{config}/{name}/default")["propertySources"]
         assert any(source["name"].endswith(f"/{name}.properties")
                    and int(source["source"]["server.port"]) == port for source in sources), name
@@ -63,13 +63,12 @@ def verify_stack():
     assert [item["id"] for item in event_list] == [event["id"]]
 
     uri = f"/events/{event['id']}"
-    query = urlencode({"start": "2000-01-01", "end": "2099-01-01", "uris": uri, "unique": "false"})
-    stats_url = f"{gateway}/stats?{query}"
-    assert request(stats_url) == []
-    details = request(gateway + uri)
-    assert details["id"] == event["id"] and details["views"] == 1, details
-    hits = request(stats_url)
-    assert hits == [{"app": "ewm-main-service", "uri": uri, "hits": 1}], hits
+    headers = {"X-EWM-USER-ID": str(user["id"])}
+    request(gateway + uri, expected=400)
+    details = request(gateway + uri, headers=headers)
+    assert details["id"] == event["id"] and "rating" in details and "views" not in details, details
+    request(f"{gateway}/stats", expected=404)
+    request(f"{gateway}/hit", method="POST", expected=404)
     participant = new_user("Smoke participant")
     participation = request(f"{gateway}/users/{participant['id']}/requests?eventId={event['id']}",
                             method="POST", expected=201)
@@ -77,7 +76,7 @@ def verify_stack():
     confirmed = request(f"{gateway}/users/{user['id']}/events/{event['id']}/requests", method="PATCH",
                         body={"requestIds": [participation["id"]], "status": "CONFIRMED"})
     assert confirmed["confirmedRequests"][0]["id"] == participation["id"]
-    assert request(gateway + uri)["confirmedRequests"] == 1
+    assert request(gateway + uri, headers=headers)["confirmedRequests"] == 1
     compilation = request(f"{gateway}/admin/compilations", method="POST", expected=201,
                           body={"title": "Smoke compilation " + suffix, "events": [event["id"]], "pinned": True})
     assert request(f"{gateway}/compilations/{compilation['id']}")["events"][0]["id"] == event["id"]
@@ -93,16 +92,16 @@ def verify_stack():
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(compete, contenders))
     assert sum(result.get("status") == "CONFIRMED" for result in results) == 1, results
-    assert request(f"{gateway}/events/{limited['id']}")["confirmedRequests"] == 1
+    assert request(f"{gateway}/events/{limited['id']}", headers=headers)["confirmedRequests"] == 1
     request(f"{gateway}/admin/users/{user['id']}", method="DELETE", expected=204)
-    request(gateway + uri, expected=404)
+    request(gateway + uri, headers={"X-EWM-USER-ID": str(participant["id"])}, expected=404)
     assert request(f"{gateway}/users/{participant['id']}/requests") == []
     assert request(f"{gateway}/compilations/{compilation['id']}")["events"] == []
     print("Distributed cleanup: owner events and their requests deleted; compilation survives without deleted events")
     print("Feign and PostgreSQL: user validation, moderation, compilation and concurrent last seat verified")
 
     print("Gateway: GET /categories, /categories/{id}, /compilations, /events, /events/{id} -> 200")
-    print(f"PostgreSQL statistics: one hit for {uri} with unique=false")
+    print("Recommendation REST contract: rating replaces views, user header required, retired stats routes are absent")
 
 
 if __name__ == "__main__":

@@ -71,7 +71,7 @@ class PrivateEventControllerTest {
                 .title("Test Event")
                 .createdOn(LocalDateTime.now())
                 .confirmedRequests(0L)
-                .views(0L)
+                .rating(0.0)
                 .build();
 
         eventShortDto = EventShortDto.builder()
@@ -83,7 +83,7 @@ class PrivateEventControllerTest {
                 .paid(false)
                 .title("Test Event")
                 .confirmedRequests(0L)
-                .views(0L)
+                .rating(0.0)
                 .build();
 
         newEventDto = NewEventDto.builder()

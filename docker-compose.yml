@@ -2,11 +2,12 @@ x-runtime: &runtime
   restart: "on-failure:3"
 
 x-discovery-env: &discovery-env
+  JAVA_TOOL_OPTIONS: "-Xms32m -Xmx128m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC"
   EUREKA_SERVER_URL: http://discovery-server:8761/eureka/
   EUREKA_PREFER_IP_ADDRESS: "true"
 
 x-health: &health
-  interval: 3s
+  interval: 10s
   timeout: 8s
   retries: 30
   start_period: 60s
@@ -18,6 +19,8 @@ services:
       dockerfile: docker/Dockerfile
       args:
         JAR_FILE: infra/discovery-server/target/discovery-server-*.jar
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xms32m -Xmx128m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC"
     ports:
       - "127.0.0.1:8761:8761"
     healthcheck:
@@ -42,17 +45,54 @@ services:
       discovery-server:
         condition: service_healthy
 
-  stats-db:
+  analyzer-db:
     image: postgres:16.1
     environment:
-      POSTGRES_DB: stats
-      POSTGRES_USER: stats
-      POSTGRES_PASSWORD: ${STATS_DB_PASSWORD:-stats}
+      POSTGRES_DB: analyzer
+      POSTGRES_USER: analyzer
+      POSTGRES_PASSWORD: ${ANALYZER_DB_PASSWORD:-analyzer}
     volumes:
-      - stats-db-data:/var/lib/postgresql/data
+      - analyzer-db-data:/var/lib/postgresql/data
     healthcheck:
       <<: *health
-      test: [CMD, pg_isready, -h, localhost, -U, stats, -d, stats]
+      test: [CMD, pg_isready, -h, localhost, -U, analyzer, -d, analyzer]
+
+  kafka:
+    image: apache/kafka:3.7.2
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:29092,CONTROLLER://:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: "-Xms128m -Xmx256m"
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      <<: *health
+      interval: 20s
+      test: [CMD, /opt/kafka/bin/kafka-topics.sh, --bootstrap-server, kafka:29092, --list]
+
+  kafka-init-topics:
+    image: apache/kafka:3.7.2
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic stats.user-actions.v1 --partitions 1 --replication-factor 1 --config retention.ms=-1 --config retention.bytes=-1 --config cleanup.policy=delete
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic stats.events-similarity.v1 --partitions 1 --replication-factor 1
 
   event-db:
     image: postgres:16.1
@@ -90,23 +130,62 @@ services:
       <<: *health
       test: [CMD, pg_isready, -h, localhost, -U, users, -d, users]
 
-  stats-server:
+  collector:
     <<: *runtime
     build:
       dockerfile: docker/Dockerfile
       args:
-        JAR_FILE: stats/stats-server/target/stats-server-*.jar
+        JAR_FILE: stats/collector/target/collector-*.jar
     environment:
       <<: *discovery-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://stats-db:5432/stats
-      SPRING_DATASOURCE_PASSWORD: ${STATS_DB_PASSWORD:-stats}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
     healthcheck:
       <<: *health
-      test: [CMD, ewm-healthcheck, stats-server]
+      test: [CMD, ewm-healthcheck, collector]
     depends_on:
       config-server:
         condition: service_healthy
-      stats-db:
+      kafka-init-topics:
+        condition: service_completed_successfully
+
+  aggregator:
+    <<: *runtime
+    build:
+      dockerfile: docker/Dockerfile
+      args:
+        JAR_FILE: stats/aggregator/target/aggregator-*.jar
+    environment:
+      <<: *discovery-env
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    healthcheck:
+      <<: *health
+      test: [CMD, ewm-healthcheck, aggregator]
+    depends_on:
+      config-server:
+        condition: service_healthy
+      kafka-init-topics:
+        condition: service_completed_successfully
+
+  analyzer:
+    <<: *runtime
+    build:
+      dockerfile: docker/Dockerfile
+      args:
+        JAR_FILE: stats/analyzer/target/analyzer-*.jar
+    environment:
+      <<: *discovery-env
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      SPRING_DATASOURCE_URL: jdbc:postgresql://analyzer-db:5432/analyzer
+      SPRING_DATASOURCE_PASSWORD: ${ANALYZER_DB_PASSWORD:-analyzer}
+    healthcheck:
+      <<: *health
+      test: [CMD, ewm-healthcheck, analyzer]
+    depends_on:
+      config-server:
+        condition: service_healthy
+      kafka-init-topics:
+        condition: service_completed_successfully
+      analyzer-db:
         condition: service_healthy
 
   event-service:
@@ -186,5 +265,5 @@ volumes:
   event-db-data:
   request-db-data:
   user-db-data:
-  stats-db-data:
-    name: ${STATS_DB_VOLUME:-${COMPOSE_PROJECT_NAME}_stats-db-data}
+  analyzer-db-data:
+  kafka-data:

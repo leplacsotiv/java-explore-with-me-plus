@@ -4,6 +4,7 @@ import feign.FeignException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
+import org.springframework.context.ApplicationEventPublisher;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -40,6 +41,8 @@ class PrivateRequestServiceTest {
     private UserClient userClient;
     @Mock
     private EventRequestLock eventRequestLock;
+    @Mock
+    private ApplicationEventPublisher eventPublisher;
     @InjectMocks
     private PrivateRequestService requestService;
 
@@ -167,11 +170,12 @@ class PrivateRequestServiceTest {
 
         assertEquals(RequestStatus.CONFIRMED, requestService.addParticipationRequest(2L, 1L).getStatus());
 
-        InOrder order = inOrder(eventRequestLock, requestRepository);
+        InOrder order = inOrder(eventRequestLock, requestRepository, eventPublisher);
         order.verify(eventRequestLock).lock(1L);
         order.verify(requestRepository).existsByEventIdAndRequesterId(1L, 2L);
         order.verify(requestRepository).countByEventIdAndStatus(1L, RequestStatus.CONFIRMED);
         order.verify(requestRepository).save(any());
+        order.verify(eventPublisher).publishEvent(new ParticipationRegistered(2L, 1L));
     }
 
     @Test
@@ -182,6 +186,7 @@ class PrivateRequestServiceTest {
         assertThrows(ConflictException.class, () -> requestService.addParticipationRequest(2L, 1L));
 
         verify(requestRepository, never()).save(any());
+        verifyNoInteractions(eventPublisher);
     }
 
     @Test
@@ -235,6 +240,38 @@ class PrivateRequestServiceTest {
         order.verify(eventRequestLock).lock(3L);
         order.verify(requestRepository).deleteByEventIds(List.of(3L, 1L, 3L));
         verifyNoInteractions(eventClient, userClient);
+    }
+
+    @Test
+    void failedInsertDoesNotPublishRegistration() {
+        mockEvent(1, false);
+        when(requestRepository.save(any())).thenThrow(new IllegalStateException("Database insert failed"));
+
+        assertThrows(IllegalStateException.class, () -> requestService.addParticipationRequest(2L, 1L));
+
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void pendingRegistrationStillPublishesSuccessfulSubmission() {
+        mockEvent(1, true);
+        when(requestRepository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+        assertEquals(RequestStatus.PENDING, requestService.addParticipationRequest(2L, 1L).getStatus());
+
+        verify(eventPublisher).publishEvent(new ParticipationRegistered(2L, 1L));
+    }
+
+    @Test
+    void attendanceRequiresConfirmedStatusAndDoesNotCallEventService() {
+        when(requestRepository.existsByEventIdAndRequesterIdAndStatus(1L, 2L, RequestStatus.CONFIRMED))
+                .thenReturn(true, false);
+
+        assertTrue(requestService.hasAttended(2L, 1L));
+        assertFalse(requestService.hasAttended(2L, 1L));
+
+        verify(requestRepository, times(2)).existsByEventIdAndRequesterIdAndStatus(1L, 2L, RequestStatus.CONFIRMED);
+        verifyNoInteractions(eventClient, userClient, eventPublisher);
     }
 
     private void mockEvent(int limit, boolean moderation) {

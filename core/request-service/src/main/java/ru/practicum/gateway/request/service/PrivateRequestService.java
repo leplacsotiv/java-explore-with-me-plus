@@ -2,6 +2,7 @@ package ru.practicum.gateway.request.service;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.annotation.Transactional;
 import ru.practicum.contracts.EventParticipation;
 import ru.practicum.gateway.exception.BadRequestException;
@@ -33,6 +34,7 @@ public class PrivateRequestService {
     private final EventClient eventClient;
     private final UserClient userClient;
     private final EventRequestLock eventRequestLock;
+    private final ApplicationEventPublisher eventPublisher;
 
     public List<ParticipationRequestDto> getUserRequests(Long userId) {
         userClient.getUser(userId);
@@ -64,7 +66,9 @@ public class PrivateRequestService {
                 .created(LocalDateTime.now())
                 .status(status)
                 .build();
-        return RequestMapper.toParticipationRequestDto(requestRepository.save(request));
+        ParticipationRequest saved = requestRepository.save(request);
+        eventPublisher.publishEvent(new ParticipationRegistered(userId, eventId));
+        return RequestMapper.toParticipationRequestDto(saved);
     }
 
     @Transactional
@@ -129,6 +133,10 @@ public class PrivateRequestService {
         }
         requestRepository.saveAll(requests);
         return new EventRequestStatusUpdateResult(RequestMapper.toDtoList(confirmed), RequestMapper.toDtoList(rejected));
+    }
+
+    public boolean hasAttended(Long userId, Long eventId) {
+        return requestRepository.existsByEventIdAndRequesterIdAndStatus(eventId, userId, RequestStatus.CONFIRMED);
     }
 
     public Map<Long, Long> getConfirmedCounts(List<Long> eventIds) {

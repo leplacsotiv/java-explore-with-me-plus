@@ -26,7 +26,8 @@ class PrivateEventServiceTest {
     private final UserDirectory users = mock(UserDirectory.class);
     private final CategoryRepository categories = mock(CategoryRepository.class);
     private final RequestCountService counts = mock(RequestCountService.class);
-    private final PrivateEventService service = new PrivateEventService(events, users, categories, counts);
+    private final RatingService ratings = mock(RatingService.class);
+    private final PrivateEventService service = new PrivateEventService(events, users, categories, counts, ratings);
 
     @Test
     void creationStoresUserIdAndNameSnapshot() {
@@ -65,6 +66,7 @@ class PrivateEventServiceTest {
                 Event.builder().id(1L).initiatorId(11L).initiatorName("Имя автора").build(),
                 Event.builder().id(2L).initiatorId(11L).initiatorName("Имя автора").build()));
         when(counts.load(List.of(1L, 2L), false)).thenReturn(Map.of(2L, 3L));
+        when(ratings.load(List.of(1L, 2L))).thenReturn(Map.of(1L, 0.4, 2L, 1.8));
 
         var result = service.getEvents(11L, 3, 2);
 
@@ -72,6 +74,9 @@ class PrivateEventServiceTest {
         verify(events).findAllByInitiatorId(eq(11L), page.capture());
         assertEquals(3, page.getValue().getOffset());
         assertEquals(3L, result.get(1).getConfirmedRequests());
+        assertEquals(1.8, result.get(1).getRating());
+        verify(ratings).load(List.of(1L, 2L));
+        verifyNoMoreInteractions(ratings);
         verify(counts).load(List.of(1L, 2L), false);
         verifyNoMoreInteractions(counts);
     }

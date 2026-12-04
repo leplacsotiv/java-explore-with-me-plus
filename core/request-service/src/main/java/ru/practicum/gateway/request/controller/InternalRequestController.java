@@ -23,6 +23,11 @@ import java.util.Map;
 public class InternalRequestController {
     private final PrivateRequestService requestService;
 
+    @GetMapping("/attended")
+    public boolean hasAttended(@RequestParam @Positive Long userId, @RequestParam @Positive Long eventId) {
+        return requestService.hasAttended(userId, eventId);
+    }
+
     @GetMapping("/counts")
     public Map<Long, Long> confirmedCounts(@RequestParam List<@Positive Long> eventIds) {
         return requestService.getConfirmedCounts(eventIds);

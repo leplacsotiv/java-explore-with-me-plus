@@ -11,7 +11,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import ru.practicum.gateway.event.service.AdminEventService;
 import ru.practicum.gateway.event.service.PrivateEventService;
 import ru.practicum.gateway.event.service.PublicEventService;
-import ru.practicum.stats.client.StatsClient;
 import ru.practicum.gateway.event.dto.*;
 
 
@@ -46,8 +45,6 @@ class LegacyEventCompatibilityTest {
     @MockBean
     private AdminEventService adminEventService;
 
-    @MockBean
-    private StatsClient statsClient;
 
     private NewEventDto newEventDto;
     private UpdateEventUserRequest updateRequest;
@@ -125,12 +122,12 @@ class LegacyEventCompatibilityTest {
 
     @Test
     void getEventByIdPublic_ShouldReturnEvent() throws Exception {
-        when(publicEventService.getEvent(anyLong())).thenReturn(EventFullDto.builder().id(1L).build());
+        when(publicEventService.getEvent(anyLong(), anyLong())).thenReturn(EventFullDto.builder().id(1L).build());
 
-        mockMvc.perform(get("/events/1"))
+        mockMvc.perform(get("/events/1").header("X-EWM-USER-ID", 7))
                 .andExpect(status().isOk());
 
-        verify(publicEventService, times(1)).getEvent(1L);
+        verify(publicEventService, times(1)).getEvent(1L, 7L);
     }
 
     @Test

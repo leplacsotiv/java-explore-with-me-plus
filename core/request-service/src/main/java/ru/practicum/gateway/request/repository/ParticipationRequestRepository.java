@@ -20,6 +20,8 @@ public interface ParticipationRequestRepository extends JpaRepository<Participat
 
     boolean existsByEventIdAndRequesterId(Long eventId, Long userId);
 
+    boolean existsByEventIdAndRequesterIdAndStatus(Long eventId, Long userId, RequestStatus status);
+
     long countByEventIdAndStatus(Long eventId, RequestStatus status);
 
     @Query("""

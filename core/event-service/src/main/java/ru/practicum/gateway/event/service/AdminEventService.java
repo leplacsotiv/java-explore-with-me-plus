@@ -35,6 +35,7 @@ public class AdminEventService {
     private final EventRepository eventRepository;
     private final CategoryRepository categoryRepository;
     private final RequestCountService requestCountService;
+    private final RatingService ratingService;
 
     public List<EventFullDto> getEvents(List<Long> users,
                                         List<String> states,
@@ -75,8 +76,9 @@ public class AdminEventService {
         OffsetPageRequest pageable = new OffsetPageRequest(from, size, Sort.by("id"));
         List<Event> events = eventRepository.findAll(specification, pageable).getContent();
         Map<Long, Long> counts = requestCountService.load(events.stream().map(Event::getId).toList(), false);
+        Map<Long, Double> ratings = ratingService.load(events.stream().map(Event::getId).toList());
         return events.stream()
-                .map(event -> toFullDto(event, counts))
+                .map(event -> toFullDto(event, counts, ratings))
                 .toList();
     }
 
@@ -119,12 +121,14 @@ public class AdminEventService {
             event.setState(EventState.CANCELED);
         }
 
-        return toFullDto(eventRepository.save(event), requestCountService.load(List.of(eventId), false));
+        return toFullDto(eventRepository.save(event), requestCountService.load(List.of(eventId), false),
+                ratingService.load(List.of(eventId)));
     }
 
-    private EventFullDto toFullDto(Event event, Map<Long, Long> counts) {
+    private EventFullDto toFullDto(Event event, Map<Long, Long> counts, Map<Long, Double> ratings) {
         EventFullDto dto = EventMapper.toEventFullDto(event);
         dto.setConfirmedRequests(counts.getOrDefault(event.getId(), 0L));
+        dto.setRating(ratings.getOrDefault(event.getId(), 0.0));
         return dto;
     }
 

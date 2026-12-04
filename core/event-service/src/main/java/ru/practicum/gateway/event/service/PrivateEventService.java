@@ -35,6 +35,7 @@ public class PrivateEventService {
     private final UserDirectory userDirectory;
     private final CategoryRepository categoryRepository;
     private final RequestCountService requestCountService;
+    private final RatingService ratingService;
 
     /**
      * Получение событий, добавленных текущим пользователем
@@ -48,10 +49,12 @@ public class PrivateEventService {
         List<Event> events = eventRepository.findAllByInitiatorId(userId, pageable);
         Map<Long, Long> confirmedRequests = requestCountService.load(events.stream().map(Event::getId).toList(), false);
 
+        Map<Long, Double> ratings = ratingService.load(events.stream().map(Event::getId).toList());
         return events.stream()
                 .map(event -> {
                     EventShortDto dto = EventMapper.toEventShortDto(event);
                     dto.setConfirmedRequests(confirmedRequests.getOrDefault(event.getId(), 0L));
+                    dto.setRating(ratings.getOrDefault(event.getId(), 0.0));
                     return dto;
                 })
                 .collect(Collectors.toList());
@@ -93,6 +96,7 @@ public class PrivateEventService {
         long confirmedRequests = requestCountService.load(List.of(eventId), false).getOrDefault(eventId, 0L);
         EventFullDto dto = EventMapper.toEventFullDto(event);
         dto.setConfirmedRequests(confirmedRequests);
+        dto.setRating(ratingService.load(List.of(eventId)).getOrDefault(eventId, 0.0));
 
         return dto;
     }
@@ -149,6 +153,7 @@ public class PrivateEventService {
         long confirmedRequests = requestCountService.load(List.of(eventId), false).getOrDefault(eventId, 0L);
         EventFullDto dto = EventMapper.toEventFullDto(updated);
         dto.setConfirmedRequests(confirmedRequests);
+        dto.setRating(ratingService.load(List.of(eventId)).getOrDefault(eventId, 0.0));
 
         return dto;
     }

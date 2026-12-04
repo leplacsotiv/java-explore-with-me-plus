@@ -6,4 +6,6 @@
 !core/event-service/target/event-service-*.jar
 !core/request-service/target/request-service-*.jar
 !core/user-service/target/user-service-*.jar
-!stats/stats-server/target/stats-server-*.jar
+!stats/collector/target/collector-*.jar
+!stats/aggregator/target/aggregator-*.jar
+!stats/analyzer/target/analyzer-*.jar
